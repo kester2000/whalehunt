@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { buildBrief } from '../src/core/brief.js'
-import { buildPromptContent, childName, createDshReasoner, guessMediaType, saveLocalImage, toDispatchReply } from '../src/host/reasoner.js'
+import { buildPromptContent, createDshReasoner, guessMediaType, saveLocalImage, toDispatchReply } from '../src/host/reasoner.js'
 
 test('派单正文：解析到正文的材料要附在后面，解析失败的写进 anomalies', async () => {
   const brief = buildBrief({
@@ -81,19 +81,7 @@ test('有答案候选时标记成 answer_candidate（结论来源校验要用它
   assert.match(reply.text, /NO TIME/)
 })
 
-test('子会话名从题号派生：只留小写字母数字（DSH 只收小写、以字母开头）', () => {
-  assert.equal(childName('#T1'), 'qt1')
-  assert.equal(childName('#2-3'), 'q23')
-  assert.equal(childName('#M1'), 'qm1')
-  assert.equal(childName('#'), 'qx')
-  for (const id of ['#T1', '#2-3', '#M1', '#']) {
-    const name = childName(id)
-    assert.match(name, /^[a-z][a-z0-9-]{0,31}$/, `${id} → ${name} 必须是 DSH 合法名字`)
-    assert.notEqual(name, 'lead')
-  }
-})
-
-test('派单撞名时不失败：改序号，最后退回匿名', async () => {
+test('派单按本机 DSH（0.2.1-rc.3）的形状启动子会话：request 包装 + label + agentOptions', async () => {
   const brief = buildBrief({
     puzzleId: '#T1',
     question: '这题像什么题型？',
@@ -101,23 +89,33 @@ test('派单撞名时不失败：改序号，最后退回匿名', async () => {
     materials: [{ kind: 'text', ref: '文档:#T1/题面' }],
     priorAttempts: [],
   })
-  /** @type {string[]} */
-  const attempted = []
+  /** @type {any} */
+  let captured = null
   const subagents = {
     async startActivation(spec) {
-      attempted.push(spec.name ?? '(匿名)')
-      // 前两次撞名，第三次才接受。
-      if (attempted.length <= 2) {
-        throw Object.assign(new Error(`agent name ${JSON.stringify(spec.name)} is already used`), {
-          code: 'DUPLICATE_AGENT_NAME',
-        })
-      }
+      captured = spec
       return { childId: 'sa-1', result: Promise.resolve({ output: [], structured: { anomalies: [] } }) }
     },
   }
-  const port = createDshReasoner({}, { reasonerProvider: 'glm', reasonerModel: 'glm-5.4' })
+  const port = createDshReasoner({}, {
+    reasonerProvider: 'openai-codex',
+    reasonerModel: 'gpt-6.2-astra',
+    reasonerEffort: 'max',
+  })
   await port.dispatch({ brief, agent: { id: 'lead' }, ctx: { subagents } })
-  assert.deepEqual(attempted, ['qt1', 'qt1-2', 'qt1-3'])
+  assert.equal(captured.provider, 'spawn')
+  assert.equal(captured.delivery, 'parent')
+  assert.match(captured.label, /#T1/, 'label 是子会话在树里显示的名字')
+  assert.equal(captured.request.parent.id, 'lead')
+  assert.equal(captured.request.agentOptions.provider, 'openai-codex')
+  assert.equal(captured.request.agentOptions.model, 'gpt-6.2-astra')
+  assert.equal(captured.request.agentOptions.reasoningEffort, 'max')
+  assert.equal(captured.request.outputSchema.type, 'object')
+  assert.equal(captured.request.prompt[0].type, 'text')
+  // 旧 API 的平铺字段会让新版服务在 spec.request.maxDepth 上崩掉，所以必须钉住它们不在顶层。
+  assert.equal(captured.prompt, undefined)
+  assert.equal(captured.parent, undefined)
+  assert.equal(captured.name, undefined)
 })
 
 test('图片登记：按扩展名猜媒体类型，非图片被拒', async () => {

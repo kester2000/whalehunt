@@ -105,3 +105,31 @@
 
 60 分钟内最多 5 条被动回复，超出只能转主动消息（群内 20 qpm）。
 节流器在 `src/qq/index.js`，改平台口径时先看那组常量。
+
+## 13. 派单报 `Cannot read properties of undefined (reading 'maxDepth')`
+
+**现象**：`whalehunt_dispatch` 一调就失败，错误只有一句 `Cannot read properties of undefined (reading 'maxDepth')`，看不出是哪个参数。
+
+**根因**：DSH 0.2.1-rc.3（`@deepseek-ai/dsh-subagent@0.2.1-rc.3`）把 `subagents.startActivation(spec)` 的规格改了：
+
+```js
+// 旧：prompt / parent / agentOptions / outputSchema / name 平铺在 spec 上
+// 新：全部收进 spec.request，服务第一句读的是 spec.request.maxDepth
+startActivation({ provider, label, request: { prompt, parent, agentOptions, outputSchema, maxDepth? }, signal, delivery })
+```
+
+旧写法下 `spec.request` 是 undefined，于是报在 `maxDepth` 上——错误信息完全不提 `request`。
+
+**处理**：`src/host/reasoner.js` 改成 request 包装，`test/reasoner.test.js` 钉住「顶层不许再有 prompt/parent/name」。同时删掉 `childName()`/撞名重试：新规格没有 `name`，子会话在树里显示的是 `label`。
+
+**确认**：重启后派一单，`node scripts/inspect-session.mjs <子会话id>` 能看到 `request/header` 的 provider/model。
+
+## 14. 删了 `doctor.json` 会让自检红一片
+
+**现象**：`node scripts/doctor-env.mjs` 报「派单路由已注册 ❌ 还没有 doctor.json」，连带「模型在目录里」「收图」两行一起红。
+
+**根因**：这份报告只在 **DSH 启动时**由 `whalehunt-doctor` 行写一次（先落盘再探测）。跑一个和主进程共用数据目录的验证进程、或在启动后删掉它，自检就读不到证据。
+
+**处理**：别手工删；下次完整启动会自动重写。临时判断路由是否活着，看真实派单的子会话日志（`node scripts/inspect-session.mjs`）比看报告更硬。
+
+**确认**：重启后 `%USERPROFILE%\.dsh\whalehunt\doctor.json` 存在，`at` 是本次启动时间。

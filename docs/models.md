@@ -1,5 +1,12 @@
 # 接入外部模型（推理子会话的路由，U11）
 
+> **2026-12-01 更正（本机实测）**：本文下面的「自定义 `glm` provider」在本机 DSH 构建
+> （desktop-runtime `0.2.1-rc.3`）里**注册不出来**——provider 适配器是编译进 pi-ai 的模块，
+> `providers` 里新起的 id 没有适配器，`resolveModelInfo` 直接报 `no adapter registered for provider "glm"`。
+> 本机实际路由已改为内置的 `openai-codex` + 手写模型声明 `gpt-6.2-astra`（ChatGPT 订阅 OAuth，
+> 支持 text+image，contextWindow 272000），覆盖写在 profile 的 `cordis.patch.yml`。
+> 下文的 GLM 段落只作为「如果这个构建以后支持自定义 provider」的历史参考。
+
 设计书 §7 要求推理子会话跑一个**多模态强模型**（原图直发）。DSH 已内置 `@deepseek-ai/dsh-llm-pi-ai`，它默认是 zero-route（零路由）待命状态，给它一条 provider profile 就能用——**不需要写插件代码**。
 
 ## 1. 当前配置（2026-12-01 已落盘，待一次 DSH 重启生效）

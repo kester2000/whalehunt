@@ -151,42 +151,6 @@ export async function saveLocalImage(ctx, input) {
 }
 
 /**
- * 子会话在树里的名字：题号去掉符号、转小写，前缀 q（`#T1` → `qt1`）。
- *
- * DSH 对名字有硬约束：1–32 个字符、只允许小写字母/数字/连字符、必须以字母开头、
- * 不能是保留名 `lead`。所以 `#T1` 不能直接变成 `qT1`（大写 T 会被拒：INVALID_AGENT_NAME）。
- * @param {string} puzzleId 题号。
- * @returns {string} 符合 DSH 规则的子会话名。
- */
-export function childName(puzzleId) {
-  const cleaned = String(puzzleId).toLowerCase().replace(/[^a-z0-9]/g, '')
-  return `q${cleaned === '' ? 'x' : cleaned}`.slice(0, 32)
-}
-
-/**
- * 起一个有名字的子会话；名字冲突或不合规时逐级退让，最终退回匿名（`agent-N`）。
- *
- * 名字在"同一个父的兄弟之间"必须唯一，所以同一道题第二次派单会撞名。
- * 撞名时不该让整次派单失败——可读名字只是便利，不是正确性要求。
- * @param {any} subagents 子会话服务。
- * @param {Record<string, any>} spec 除 `name` 外的启动参数。
- * @param {string} base 期望的名字。
- * @returns {Promise<Record<string, any>>} `startActivation` 的返回。
- */
-async function startNamed(subagents, spec, base) {
-  for (let attempt = 0; attempt <= 2; attempt += 1) {
-    const name = attempt === 0 ? base : `${base}-${attempt + 1}`
-    try {
-      return await subagents.startActivation({ ...spec, name })
-    } catch (error) {
-      const code = /** @type {any} */ (error)?.code
-      if (code !== 'DUPLICATE_AGENT_NAME' && code !== 'INVALID_AGENT_NAME') throw error
-    }
-  }
-  return subagents.startActivation(spec)
-}
-
-/**
  * 建一个基于 DSH 子会话的推理端口。
  *
  * 关键点：`ctx.subagents` 只有**声明过 `inject` 的插件上下文**读得到，而且 `subagents`
@@ -226,22 +190,28 @@ export function createDshReasoner(ctx, config = {}) {
         )
       }
       const { content, anomalies } = await buildPromptContent(brief)
-      const started = await startNamed(subagents, {
+      // 本机 DSH 0.2.1-rc.3（dsh-subagent 0.2.1-rc.3）的 `startActivation` 把「派给谁」都收进了 `request`：
+      // `{ provider, label, request: { prompt, parent, agentOptions, outputSchema }, signal, delivery }`。
+      // 旧写法（prompt/parent/agentOptions/outputSchema 平铺 + name）会直接报
+      // `Cannot read properties of undefined (reading 'maxDepth')`，因为服务先读 `spec.request.maxDepth`。
+      // 新版返回 `{ childId, messageId?, result, dispose }`，`result` 仍是 Promise。
+      // `label` 是子会话在树里显示的名字（同题重派允许同名，不再有 DUPLICATE_AGENT_NAME）。
+      const started = await subagents.startActivation({
         provider: 'spawn',
-        // 给子会话一个可读名字：它才会以「父/子」的形式出现在 subagent 树里。
-        // 没名字的子会话在界面上几乎不可见，人只能去翻 session 日志。
         label: `whalehunt ${brief.puzzleId}`,
         delivery: 'parent',
-        prompt: content,
-        parent: agent,
         signal,
-        agentOptions: {
-          provider,
-          model,
-          ...(config.reasonerEffort === undefined ? {} : { reasoningEffort: config.reasonerEffort }),
+        request: {
+          prompt: content,
+          parent: agent,
+          agentOptions: {
+            provider,
+            model,
+            ...(config.reasonerEffort === undefined ? {} : { reasoningEffort: config.reasonerEffort }),
+          },
+          outputSchema: REPLY_SCHEMA,
         },
-        outputSchema: REPLY_SCHEMA,
-      }, childName(brief.puzzleId))
+      })
       const result = await started.result
       const reply = toDispatchReply(started, result)
       if (anomalies.length > 0) reply.anomalies = [...reply.anomalies, ...anomalies]

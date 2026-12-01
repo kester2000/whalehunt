@@ -4,24 +4,42 @@
 #   %USERPROFILE%\.dsh\profiles\<profile>\cordis.patch.yml
 # 它们是**顶层数组的条目**（和 patch 文件里已有条目并列），不是完整文件。
 #
-# 合并后重启 DSH，再用 node scripts/doctor-env.mjs 自检。
+# 合并后完整重启 DSH（不是关窗口），再用 node scripts/doctor-env.mjs 自检。
+#
+# 重要限制（DSH 0.2.1-rc.3 实测）：`llm-pi-ai` 的 provider 适配器是**编译进 pi-ai 的模块**，
+# 只能在 providers 下配置**内置 provider**；自己起一个 provider id（例如 glm）不会注册适配器，
+# 运行期报 `no adapter registered for provider "glm"`。本机可用的内置 provider 有
+# deepseek-account / deepseek-official / zai-coding-cn / openai-codex / openai（以实际启动为准）。
 
-# ① 推理模型路由（GLM-5.4 coding plan）。没有这段，派单会报 NO_REASONER。
+# ① 推理模型路由。两选一，取消对应注释。
 - id: llm-pi-ai
   name: "@deepseek-ai/dsh-llm-pi-ai"
   config:
     providers:
-      glm:
-        displayName: GLM 5.4 (coding plan)
-        api: openai-completions
-        baseURL: https://open.bigmodel.cn/api/coding/paas/v4
-        apiKeyEnv: GLM_API_KEY
-        models:
-          - id: glm-5.4
-            name: GLM 5.4
-            input: [ 'text', 'image' ]
-            # 必须写：不写时 pi-ai 用默认 1,000,000，长材料会被服务端硬拒。
-            contextWindow: 131072
+      # 方案 A（API key，最简单）：智谱 coding plan。模型来自内置目录，
+      # 目录里的多模态模型是 glm-4.6v / glm-5.3-flash（其余只收文字）。
+      zai-coding-cn:
+        apiKeyEnv: ZAI_CODING_CN_API_KEY
+      # 方案 B（订阅 OAuth，本机在用）：ChatGPT 订阅登录。目录里没有的模型要**整条声明**
+      # （api / baseURL 不能省），登录态是 ~/.dsh/.credentials.yaml 的
+      # records["llm-pi-ai/openai-codex"]（Settings → Models 里登录一次即可，不用 env key）。
+      # openai-codex:
+      #   models:
+      #     - id: gpt-6.2-astra
+      #       name: GPT-6.2 Astra
+      #       api: openai-codex-responses
+      #       baseURL: https://chatgpt.com/backend-api
+      #       # 手写模型必须写上下文窗，否则退回 pi-ai 默认的 1,000,000，长材料被服务端硬拒。
+      #       contextWindow: 272000
+      #       maxTokens: 128000
+      #       input: [ text, image ]
+      #       reasoningEfforts:
+      #         off: off
+      #         low: low
+      #         medium: medium
+      #         high: high
+      #         xhigh: xhigh
+      #         max: max
   disabled: false
 
 # ② 主循环默认模型（快模型）。按你的 plan 改 provider/model。
@@ -32,7 +50,37 @@
     model: deepseek-flash
     reasoningEffort: high
 
-# ③ 权限预设。danger-full-access 把审批关掉，适合本机开发；
+# ③ 派单路由：whalehunt-host 必须指向 ① 里注册成功的 provider/model，
+#    否则会明确报 NO_REASONER，而不是偷偷用一个文字模型硬答。
+#    多模态是硬要求（D11 原图直发），选 input 含 image 的模型。
+- id: whalehunt-host
+  name: "@whalehunt/whalehunt/host"
+  config:
+    # 与 ① 的方案对应，三选一改这里：
+    #   zai-coding-cn + glm-4.6v             （方案 A，看原图）
+    #   zai-coding-cn + glm-5.3-flash        （方案 A，更快、看原图）
+    #   openai-codex  + gpt-6.2-astra        （方案 B，本机在用）
+    reasonerProvider: openai-codex
+    reasonerModel: gpt-6.2-astra
+    reasonerEffort: max
+    skillsDir: D:/code/whalehunt/skills
+
+# ④ 子会话可选模型（授权表）：给新会话盖「能用哪些模型」的策略。
+#    仓库 bundle patch 里默认列的是 glm-5.4；如果你没用 glm，就在这里覆盖成实际路由，
+#    否则 Settings → Models 与 subagent 工具的选择器里会出现选不中的死项。
+- id: subagent-model-selection-settings
+  name: "@deepseek-ai/dsh-tool-subagent/model-selection-settings"
+  config:
+    enabled: true
+    allowedModels:
+      - provider: openai-codex
+        model: gpt-6.2-astra
+      - provider: deepseek-account
+        model: deepseek-flash
+      - provider: deepseek-account
+        model: deepseek-v4-pro
+
+# ⑤ 权限预设。danger-full-access 把审批关掉，适合本机开发；
 #    真跑比赛建议回到 workspace-write + ask。
 - id: permission
   name: "@deepseek-ai/dsh-permission-presets"

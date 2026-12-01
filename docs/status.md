@@ -260,15 +260,40 @@ Cordis 在未声明 inject 时，**读 `ctx.attachments` 会抛错**，不是返
 - 抽出**白板契约测试** `test/board-contract.test.js`：建档幂等、append/replace、占位提示替换、不存在的页返回 null、答案册/随笔整页可读回、写未建档页要报错。腾讯文档后端写出来直接套这套测试，编排层不用改。
 - 新增 `src/board/index.js: createBoard()`：Host 配置 `board: local | tencent-docs`。**选到未实现的后端会启动即报错**（`BOARD_UNAVAILABLE`，并说明先做 U1），不会静默回退到本地文件。
 - 顺带修了 `package.json` 里 `./board` 导出指向不存在文件的问题。
-- 连接器现状：`@deepseek-ai/dsh-tencent-docs` 已安装，托管 MCP `https://docs.qq.com/openapi/mcp`，OAuth 作用是 `docs:read docs:write docs:manage`；**未授权时 MCP 是 disconnected**，需要人在 Web 侧边栏「插件」页连接一次。
+- 连接器现状（**2026-12-01 22:1x 更正**）：`@deepseek-ai/dsh-tencent-docs` **当前没装**——21:30 重建 profile 时丢了，21:30:47 的 profile 备份里只有 `dsh-base` / `dsh-web-app`，`p0` 第 6 项报「连接器没装」。它也不在应用安装包里，需要从插件页装一次再 OAuth 授权（`docs:read docs:write docs:manage`）；装好前白板只能用本地文件后端。
+
+### 5.13 本机配置收口（2026-12-01 22:1x）
+
+> §5.2 / §5.3 的清单已过时，以本节为准。证据来源：`node --test`、`node scripts/doctor-env.mjs`、`~/.dsh/profiles/desktop/cordis.patch.yml`、`src/host/reasoner.js`。
+
+**真实路由换成了订阅，不是 GLM**：这个 DSH 构建（desktop-runtime `0.2.1-rc.3`）只注册**内置** provider，自定义 `glm` 报 `no adapter registered`。profile 层已把派单路由覆盖为：
+
+| 项 | 值 | 证据 |
+|---|---|---|
+| 派单路由 | `openai-codex` / `gpt-6.2-astra`（ChatGPT 订阅 OAuth，非 env key） | 21:59 启动自检：`routes["openai-codex/gpt-6.2-astra"].ok=true`、`input=text+image` |
+| 推理强度 | `reasonerEffort: max` | profile `whalehunt-host.config` |
+| 上下文窗 | `272000` / 输出 `128000` | profile `llm-pi-ai` 的模型声明 |
+| 子会话可选模型 | openai-codex/gpt-6.2-astra + deepseek-flash/v4-pro | profile 覆盖 `subagent-model-selection-settings`（仓库默认那行还写着 glm） |
+
+**本次修的两处**：
+
+1. **派单 API 漂移（会挡住所有派单）**：`subagents.startActivation` 在本版本要求 `request` 包装，旧写法报 `Cannot read properties of undefined (reading 'maxDepth')`。改了 `src/host/reasoner.js`，删掉已失效的 `childName()`/撞名重试（新规格用 `label`），测试钉住形状。详见 troubleshooting §13。
+2. **`npm test` 在 Node 24 下必挂**：`node --test test/` 会把目录当文件；改成 `node --test`。
+
+**当前红的三项都是同一个原因**：上一轮验证误删了 `~/.dsh/whalehunt/doctor.json`（它只在启动时写），`doctor-env` 的「派单路由 / 模型在目录里 / 收图」三行因此读不到证据。**重启 DSH 即自愈**，不是配置问题；另两项（QQ、Chrome 9222）是可选项。
+
+**唯一还没验的一环**：真派一单。`#T0` 已建档（冒烟测试），原图 `附件:no-time` 已登记；重启后派单应产生子会话，`node scripts/inspect-session.mjs <id>` 需看到 `provider: openai-codex`、`model: gpt-6.2-astra`、图像块 ≥ 1。
+
+**当前数字**：`node --test` **109 项全绿**（Node 24 下 `node --test test/` 会挂，脚本已改）；工具面 **18 个**；`doctor-env` **15/20**（3 项等重启写 `doctor.json`，2 项可选）。
+
+**要人动手的**：QQ 凭据（含后台「接收所有消息」）、**腾讯文档连接器（当前 profile 里根本没装，21:30 重建 profile 时就没了；`p0` 报「连接器没装」属实）→ 插件页安装 + OAuth 登录**、Chrome 带 `--remote-debugging-port=9222` 重启、语料源选型（U7）、真实比赛后的阈值校准（U6）。
 
 ## 6. 下一步建议顺序
 
-1. **P2 剩余验收**：meta 缺题场景（故意留 2 题未解，它要先报「还差 2 题」）、随笔筛选（生/废/通用 → Brief 只带前两条）、「该派没派」负向（阈值调 0 应被拒）。D11 已于 12-01 通过。
-2. **收尾沉淀 + skill 提案流**：§5.4、§6.7、§10.2–10.3 目前只有「收尾」节和随笔的 `已升skill` 状态。
-3. **一致性校验暴露成工具**：R18，`checkConsistency` 在 core 里但没接工具面。
-4. **QQ 凭据 + 握手**：凭据一到，先验 token 再写 WebSocket，同时把图片落盘接到 `attachmentRegistry`。
-5. **浏览器**（U2）：带调试端口重启 Chrome，第 7 项探针转绿后用 `whalehunt_browse` 抓一道真题。
-6. **腾讯文档后端**（U1）：连接器登录后写 `TencentDocsBoard`，`LocalBoard` 留着当离线调试后端。
-7. **查那次状态丢失**：`#T1#v2` 与派单记录消失的根因（单文档 + 多实例/重载的丢失更新）。
-8. **语料层（P3）**：先出数据源清单（U7）。
+1. **重启 DSH**（完整退出，别只是关窗口）：新 `startActivation` 形状 + `doctor.json` 都要等这次启动。起来后跑 `node scripts/doctor-env.mjs`（应为 18/20，剩两项可选）→ 派 `#T0` → `node scripts/inspect-session.mjs <子会话id>` 验原图。
+2. **腾讯文档后端**（U1）：连接器登录后写 `TencentDocsBoard`（套 `test/board-contract.test.js`），`LocalBoard` 留作离线调试。
+3. **QQ 凭据 + 真实握手**：填 `appId/appSecret` → 验 token → 群里 @ 一次，确认入站图片落盘并登记成 `附件:`。
+4. **浏览器**（U2）：带调试端口重启 Chrome，用 `whalehunt_browse` 抓一道真题。
+5. **语料层（P3）**：先出数据源清单（U7），再建 2~3 个库。
+6. **阈值校准（U6）**：一局真实比赛后调 `whalehunt-host.config.policy`。
+

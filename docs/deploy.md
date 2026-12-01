@@ -36,21 +36,26 @@ node --test                              # 全绿再往下（当前 95 项）
 
 ## 3. 合并 profile 补丁
 
-把 [`deploy/profile.patch.example.yml`](../deploy/profile.patch.example.yml) 里的三段合并进
+把 [`deploy/profile.patch.example.yml`](../deploy/profile.patch.example.yml) 里的五段合并进
 `%USERPROFILE%\.dsh\profiles\<profile>\cordis.patch.yml`（**合并条目，不是整文件替换**）：
 
-1. `llm-pi-ai` 的 `glm` provider —— **一定要带 `contextWindow: 131072`**；
+1. `llm-pi-ai` 的 provider —— **只能用内置 provider**（自定义 id 没有适配器）；手写模型必须带 `contextWindow`；
 2. `agent-default-model` —— 主循环用的快模型；
-3. `permission` —— 本机开发用 `danger-full-access`，真比赛建议回 `workspace-write` + `ask`。
+3. `whalehunt-host` —— 派单路由必须指向 1 里**真的注册成功**且 `input` 含 `image` 的模型；
+4. `subagent-model-selection-settings` —— 选择器里别留选不中的死项；
+5. `permission` —— 本机开发用 `danger-full-access`，真比赛建议回 `workspace-write` + `ask`。
 
 ## 4. 凭据
 
-把 coding-plan key 写进 `%USERPROFILE%\.dsh\.credentials.yaml` 的 `refs`：
+API key 型 provider 把 key 写进 `%USERPROFILE%\.dsh\.credentials.yaml` 的 `refs`：
 
 ```yaml
 refs:
-  GLM_API_KEY: <你的 key>
+  ZAI_CODING_CN_API_KEY: <你的 key>
 ```
+
+订阅型 provider（`openai-codex`）不用 env key：在 DSH 的 Settings → Models 里登录一次，
+凭据落在 `records["llm-pi-ai/openai-codex"]`。
 
 > 这个文件**永远不进 git**（`.gitignore` + pre-commit 钩子 + CI 都在拦）。
 
