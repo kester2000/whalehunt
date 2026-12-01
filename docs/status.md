@@ -284,13 +284,21 @@ Cordis 在未声明 inject 时，**读 `ctx.attachments` 会抛错**，不是返
 
 **唯一还没验的一环**：真派一单。`#T0` 已建档（冒烟测试），原图 `附件:no-time` 已登记；重启后派单应产生子会话，`node scripts/inspect-session.mjs <id>` 需看到 `provider: openai-codex`、`model: gpt-6.2-astra`、图像块 ≥ 1。
 
-**当前数字**：`node --test` **109 项全绿**（Node 24 下 `node --test test/` 会挂，脚本已改）；工具面 **18 个**；`doctor-env` **15/20**（3 项等重启写 `doctor.json`，2 项可选）。
+**2026-12-01 22:13 重启后实测**（`#T0`，三次派单）：
+
+- 请求层**全部对上**：子会话日志 `subagent/descriptor` 是 `agentProvider: openai-codex / agentModel: gpt-6.2-astra / effort max`；`request/context.contextWindow = 272000`；**图像块 2 个**（`sha256:8ead186…`、640×360、10729 字节，与 `sample/no-time.png` 一致）——**D11 在这台机器上通过**，`startActivation` 的 request 包装也证明修对了。
+- 模型调用**被上游挡住**：三次都在 `turn/end` 收到同一个错误 `Codex error: Our servers are currently overloaded. Please try again later.`（`PI_AI_ERROR`），`usage` 全 0。这是 ChatGPT 后端的 5xx，不是本机配置。
+- 代价：`#T0` 留下三版「白跑了」占位草稿（v1~v3）、预算记了 3 次派单。等上游恢复后重派一单即可覆盖。
+
+**结论**：链路只差「模型真的回话」这一步；要么等订阅后端恢复，要么临时把 `reasonerProvider/Model` 换成 doctor 里同样 `ok=true` 且收图的 `deepseek-account/deepseek-flash`（会退化成主循环同款快模型，只适合验证与应急，改完要再重启一次）。
+
+**当前数字**：`node --test` **109 项全绿**（Node 24 下 `node --test test/` 会挂，脚本已改）；工具面 **18 个**；`doctor-env` **18/20**（只剩 QQ、Chrome 两个可选项）。
 
 **要人动手的**：QQ 凭据（含后台「接收所有消息」）、**腾讯文档连接器（当前 profile 里根本没装，21:30 重建 profile 时就没了；`p0` 报「连接器没装」属实）→ 插件页安装 + OAuth 登录**、Chrome 带 `--remote-debugging-port=9222` 重启、语料源选型（U7）、真实比赛后的阈值校准（U6）。
 
 ## 6. 下一步建议顺序
 
-1. **重启 DSH**（完整退出，别只是关窗口）：新 `startActivation` 形状 + `doctor.json` 都要等这次启动。起来后跑 `node scripts/doctor-env.mjs`（应为 18/20，剩两项可选）→ 派 `#T0` → `node scripts/inspect-session.mjs <子会话id>` 验原图。
+1. **等上游恢复后重派 `#T0`**（重启已在 22:13 做过，请求层已验）：只要 ChatGPT 订阅后端不再返 5xx，这一单跑完就闭环；若要立刻可跑，临时换 `deepseek-account/deepseek-flash` 并再重启一次。
 2. **腾讯文档后端**（U1）：连接器登录后写 `TencentDocsBoard`（套 `test/board-contract.test.js`），`LocalBoard` 留作离线调试。
 3. **QQ 凭据 + 真实握手**：填 `appId/appSecret` → 验 token → 群里 @ 一次，确认入站图片落盘并登记成 `附件:`。
 4. **浏览器**（U2）：带调试端口重启 Chrome，用 `whalehunt_browse` 抓一道真题。
