@@ -15,6 +15,16 @@
  * @module @whalehunt/whalehunt/qq
  */
 
+import { createHash } from 'node:crypto'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { normalizeInbound } from '../core/events.js'
+import { attachmentRegistry } from '../host/reasoner.js'
+import { peekSingleton } from '../shared/registry.js'
+import { QQClient } from './client.js'
+import { parseGroupAtMessage } from './protocol.js'
+
 export const name = 'whalehunt-qq'
 
 /** 平台硬约束（§4.1 第 1 条）：被动回复 60 分钟内最多 5 次；主动消息群内 20 qpm。 */
@@ -68,10 +78,13 @@ export class OutboundThrottle {
 }
 
 /**
- * 激活 QQ 通道。没有凭据时只登记状态，不产生任何网络行为。
+ * 激活 QQ 通道。
+ *
+ * 没凭据时只登记状态、不产生任何网络行为；有凭据时连网关、落盘入站图片、
+ * 把消息交给编排层，并把编排层的出站消息（审批、回填通知）发回最近活跃的群。
  * @param {any} ctx 插件上下文。
  * @param {{appId?: string, appSecret?: string, sandbox?: boolean, approvalAnswerer?: boolean}} config 行配置。
- * @returns {void}
+ * @returns {void|(() => void)} 清理函数。
  */
 export function apply(ctx, config = {}) {
   const configured = typeof config.appId === 'string' && config.appId !== ''
@@ -83,11 +96,129 @@ export function apply(ctx, config = {}) {
     ctx.logger?.info?.('whalehunt-qq: 没有配置 appId/appSecret，通道待命（不会去连 QQ）。用 `node scripts/p0/qq-token.mjs` 验凭据。')
     return
   }
-  ctx.logger?.warn?.('whalehunt-qq: 凭据已配置，但 WebSocket 握手还没实现（P0 待验项）。通道保持待命，不会静默假装已连接。')
+
+  const service = ctx.whalehunt ?? peekSingleton('whalehunt')
+  if (service === undefined) {
+    ctx.logger?.warn?.('whalehunt-qq: 编排层还没就绪（拿不到 whalehunt 服务），通道待命。')
+    return
+  }
+
+  /** 每个 msg_id 已用过的被动回复序号：同一个 msg_id + msg_seq 重复发会被平台判重。 */
+  const sequences = new Map()
+  const nextSeq = msgId => {
+    const used = sequences.get(msgId) ?? 0
+    sequences.set(msgId, used + 1)
+    return used + 1
+  }
+
+  const client = new QQClient({
+    appId: config.appId,
+    appSecret: config.appSecret,
+    logger: ctx.logger,
+    onDispatch: async payload => {
+      const parsed = parseGroupAtMessage(payload)
+      if (parsed === null) return
+      // 记下最近活跃的群：编排层的出站消息（审批/回填通知）要发到这里。
+      getState().lastGroupOpenid = parsed.groupOpenid
+      const attachments = []
+      for (const image of parsed.images) {
+        try {
+          attachments.push(await landImage(image, service.dataDir, ctx))
+        } catch (error) {
+          ctx.logger?.warn?.(`whalehunt-qq: 入站图片落盘失败：${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      const event = normalizeInbound({ ...parsed, attachments })
+      const result = await service.handleInbound(event)
+      if (result.ignored === true) return
+      const reply = composeReply(result)
+      if (reply === '') return
+      const decision = throttle.pick({ msgId: parsed.msgId })
+      await client.sendGroupMessage({
+        groupOpenid: parsed.groupOpenid,
+        content: reply,
+        msgId: decision.mode === 'passive' ? parsed.msgId : null,
+        ...(decision.mode === 'passive' ? { msgSeq: nextSeq(parsed.msgId) } : {}),
+      })
+    },
+  })
+
+  // 出站通道换成 QQ：审批、回填通知都发回最近说话的群。
+  const qqChannel = {
+    async send(text) {
+      const group = getState().lastGroupOpenid
+      if (typeof group !== 'string' || group === '') return { delivered: false, transport: 'qq', reason: '还没有任何群说过话，不知道发哪儿' }
+      const decision = throttle.pick({ msgId: null })
+      if (decision.reason.includes('已达')) return { delivered: false, transport: 'qq', reason: decision.reason }
+      await client.sendGroupMessage({ groupOpenid: group, content: String(text).slice(0, 4500) })
+      return { delivered: true, transport: 'qq' }
+    },
+  }
+  service.useChannel?.(qqChannel)
+
+  client.start().catch(error => {
+    ctx.logger?.warn?.(`whalehunt-qq: 连接失败（通道保持待命，不会假装已连）：${error instanceof Error ? error.message : String(error)}`)
+  })
+  getState().client = client
+
+  return () => {
+    client.stop()
+    getState().client = null
+  }
 }
 
-/** @type {{configured: boolean, throttle: OutboundThrottle|null}} */
-const state = { configured: false, throttle: null }
+/**
+ * 把一张入站图片落盘，并尽量登记成「原图附件」。
+ *
+ * 平台图片 URL 有时效（R9），所以收到就下载；`sha256` 既用于去重也用于文件名。
+ * @param {{url: string, filename: string, contentType: string}} image 图片。
+ * @param {string} dataDir 数据目录。
+ * @param {any} ctx 插件上下文（可能没有 attachments 服务）。
+ * @returns {Promise<{kind: 'image', localPath: string, sha256: string, mime: string}>} 附件。
+ */
+async function landImage(image, dataDir, ctx) {
+  const response = await fetch(image.url)
+  if (!response.ok) throw new Error(`下载图片失败：HTTP ${response.status}`)
+  const bytes = Buffer.from(await response.arrayBuffer())
+  const sha = createHash('sha256').update(bytes).digest('hex')
+  const dir = join(dataDir, 'attachments')
+  await mkdir(dir, { recursive: true })
+  const localPath = join(dir, `${sha.slice(0, 16)}.png`)
+  await writeFile(localPath, bytes)
+  // 登记原图附件：读 ctx.attachments 在 Cordis 里可能抛错，所以整段包 try。
+  const name = `qq-${sha.slice(0, 12)}`
+  try {
+    const attachments = ctx?.attachments
+    const saveImage = attachments?.saveImage
+    if (typeof saveImage === 'function') {
+      const ref = await saveImage.call(attachments, { data: new Uint8Array(bytes), mediaType: image.contentType, name })
+      attachmentRegistry().set(name, ref)
+    }
+  } catch {
+    // 没有 attachments 服务：图已落盘，但这一张不能作为原图进派单
+  }
+  return { kind: 'image', localPath, sha256: sha, mime: image.contentType }
+}
+
+/**
+ * 把编排层的处理结果压成一条群消息（一轮最多一条，不刷屏）。
+ * @param {Record<string, any>} result `service.handleInbound` 的返回。
+ * @returns {string} 消息正文；没话说时返回空串。
+ */
+export function composeReply(result) {
+  const approval = result?.approval
+  if (approval !== null && approval !== undefined) {
+    if (approval.ambiguous === true) return approval.note ?? '同时有多条待审，请带上题号再回一次。'
+    if (approval.changed === false) return `没改动：${approval.note ?? '这条已经判过了'}`
+    if (approval.decision === 'reject') return `${approval.approvalId ?? ''} 已驳回：${approval.reason ?? ''}`.trim()
+    if (approval.decision === 'approve') return `${approval.approvalId ?? ''} 已回填。`.trim()
+  }
+  const declaration = typeof result?.declaration === 'string' ? result.declaration : ''
+  return declaration
+}
+
+/** @type {{configured: boolean, throttle: OutboundThrottle|null, client: QQClient|null, lastGroupOpenid: string|null}} */
+const state = { configured: false, throttle: null, client: null, lastGroupOpenid: null }
 
 /**
  * 取通道状态（工具与探针用）。

@@ -242,6 +242,19 @@ Cordis 在未声明 inject 时，**读 `ctx.attachments` 会抛错**，不是返
 
 测试 93 → 95 项。自检结果：本机 16/18（两项可选：QQ 凭据、Chrome 9222）。
 
+### 5.11 QQ 通道接通（2026-12-01 20:5x）
+
+按官方 v2 文档实现了网关，**没有凭据也能验证状态机**（协议层纯函数 + 可注入 socket/fetch）：
+
+| 件 | 位置 | 说明 |
+|---|---|---|
+| 协议 | `src/qq/protocol.js` | Identify（`QQBot {token}`、intents `1<<25`）、首帧心跳必须是 `null`、Resume、`/gateway` 解析、群消息体（被动回复要 `msg_id + msg_seq`）、群@事件折叠（只取 image/* 附件） |
+| 客户端 | `src/qq/client.js` | token 复用与提前 60s 刷新、Hello→Identify、心跳定时、`op 7` 重连、`op 9` 清 session、READY/RESUMED 不当业务事件、断线退避重连 |
+| 插件 | `src/qq/index.js` | 入站图片**收到即落盘**（sha256 命名）+ 尽量登记成原图附件；事件交给 `handleInbound`；回复一轮一条并按 `msg_id` 分配 `msg_seq`；**把编排层出站通道换成 QQ**（审批/回填通知发回最近活跃的群） |
+| 测试 | `test/qq.test.js` | 8 项：协议 6 + 假 socket/fetch 的状态机与发送 2 |
+
+还差的一步是**真凭据实测**：填 `appId/appSecret` → `node scripts/p0/qq-token.mjs` 验 token → 群里 @ 一次看是否收到回执与审批消息。
+
 ## 6. 下一步建议顺序
 
 1. **P2 剩余验收**：meta 缺题场景（故意留 2 题未解，它要先报「还差 2 题」）、随笔筛选（生/废/通用 → Brief 只带前两条）、「该派没派」负向（阈值调 0 应被拒）。D11 已于 12-01 通过。

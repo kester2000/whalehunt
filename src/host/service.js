@@ -139,6 +139,18 @@ export class WhalehuntService {
   }
 
   /**
+   * 换出站通道。
+   *
+   * QQ 通道起来之后要顶掉默认的 `LogChannel`——否则审批还是只写 channel.log，
+   * 群里永远收不到。传 null/undefined 时保持原通道。
+   * @param {{send: Function}|null|undefined} channel 通道。
+   * @returns {void}
+   */
+  useChannel(channel) {
+    if (channel !== null && channel !== undefined && typeof channel.send === 'function') this.channel = channel
+  }
+
+  /**
    * 组装一个可用的服务实例（打开状态存储）。
    * @param {{dir?: string, board: any, channel?: any, reasoner?: any, policy?: any}} options 依赖。
    * @returns {Promise<WhalehuntService>} 服务。

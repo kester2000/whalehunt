@@ -21,7 +21,7 @@
 | §2 D25 meta 一等题型 | `src/core/template.js`（META_SECTIONS）、`whalehunt_answers_for_round` | |
 | §2 D26 随笔按需推 | `src/core/ideas.js` | |
 | §3 分层 | `src/{core,host,board,tools,preset}` | 通道不知道题，编排不知道谜 |
-| §4.1 qq 插件 | `src/qq/index.js` | 节流器已实现 |
+| §4.1 qq 插件 | `src/qq/protocol.js`（协议纯函数）+ `src/qq/client.js`（网关状态机）+ `src/qq/index.js`（插件接线） | 握手/心跳/重连/入站图片落盘已实现；缺凭据实测 |
 | §4.2 编排层四类状态 | `src/host/state.js` | `bindings/approvals/seen/budgets` |
 | §4.3 两角色 | `src/preset/persona.js`、`src/host/reasoner.js` | |
 | §4.4 工具面 | `src/tools/index.js`（14 个工具） | |
