@@ -1,0 +1,24 @@
+node_modules/
+.pnpm-store/
+dist/
+coverage/
+*.log
+
+# 本地运行期数据（附件、语料库、探针报告）不进版本库
+.whalehunt/
+data/
+corpus/*.db
+corpus/*.sqlite
+corpus/*.sqlite-*
+p0-reports/
+
+# 写入过程的残留（原子替换留下的临时文件）
+*.tmp-w
+*.tmp-write
+*.tmp-*
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

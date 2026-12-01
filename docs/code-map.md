@@ -1,0 +1,59 @@
+# 设计书 → 代码映射
+
+> 读设计书时想找"这句话落在了哪个文件"，看这张表。表里没有的章节，就是**还没实现**的。
+
+| 设计书 | 代码 | 备注 |
+|---|---|---|
+| §2 D1–D2 通道推式 | `src/qq/index.js` | 待实现握手 |
+| §2 D3–D5 本体/插件/复用 | `package.json` + `cordis.patch.yml` | 一个 bundle，四行插件 + 一个 preset |
+| §2 D7–D9 白板三段式、审批 | `src/core/template.js`、`src/core/approval.js`、`src/host/service.js` | |
+| §2 D10–D12 模型分工、图片原图 | `src/preset/persona.js`、`src/core/brief.js`、`src/host/reasoner.js` | 路由阻塞在 U11 |
+| §2 D13–D15 浏览器/语料边界 | `src/corpus/index.js` | 语料 0 个库 |
+| §2 D16 路由 | `src/core/routing.js` | 标签 > 引用 > 模型猜 > 不猜 |
+| §2 D17 人人平等 | `src/host/service.js`（留痕戳） | |
+| §2 D18 卡壳降级 | `src/core/budget.js` | |
+| §2 D19 Host 最小强一致 | `src/host/state.js` | 单文档 + 事务（见 status.md D-1） |
+| §2 D20 非常驻 | — | 不做守护进程，符合"不做" |
+| §2 D21–D22 双轨沉淀、工具升格 | `src/core/ideas.js`（`已升skill`） | 提案流程未做 |
+| §2 D23 结论来源 | `src/core/conclusion.js` | 工具层强制 |
+| §2 D24 答案册 + 回填同审 | `src/core/ledger.js`、`src/host/service.js` | 一次事务 |
+| §2 D25 meta 一等题型 | `src/core/template.js`（META_SECTIONS）、`whalehunt_answers_for_round` | |
+| §2 D26 随笔按需推 | `src/core/ideas.js` | |
+| §3 分层 | `src/{core,host,board,tools,preset}` | 通道不知道题，编排不知道谜 |
+| §4.1 qq 插件 | `src/qq/index.js` | 节流器已实现 |
+| §4.2 编排层四类状态 | `src/host/state.js` | `bindings/approvals/seen/budgets` |
+| §4.3 两角色 | `src/preset/persona.js`、`src/host/reasoner.js` | |
+| §4.4 工具面 | `src/tools/index.js`（14 个工具） | |
+| §4.4 / D13 浏览器 | `src/browser/cdp.js`、`src/browser/index.js`、工具 `whalehunt_browse` | 协议层有测试；接管需要调试端口 |
+| §5.1 取题（浏览器那一步） | `whalehunt_browse` 的 `open`/`read` | 返回文字 + 交互元素 + iframe 告警 |
+| §5.1 开新题 | `whalehunt_new_puzzle` | 免审 |
+| §5.2 一轮推理 | `src/preset/persona.js`（判断表）、`whalehunt_dispatch` | |
+| §5.3 审核与回填 | `whalehunt_propose_conclusion` + `whalehunt_answer_approval` | 两处落笔 |
+| §5.4 一题收尾 | 🟡 只有「收尾」节 | skill 提案未做 |
+| §5.5 meta 从答案册起手 | `whalehunt_dispatch`（`metaRound`） | 答案集由工具取，不许手抄 |
+| §5.6 随笔 | `whalehunt_note_idea`、`service.prepareIdeas` | |
+| §6.1 `InboundEvent` | `src/core/events.js` | 图片必须已落盘 |
+| §6.2 `Brief` | `src/core/brief.js` `buildBrief` | 五条硬约束逐个校验 |
+| §6.3 `Outcome` | `src/core/brief.js` `buildOutcome` | `anomalies` 必填 |
+| §6.4 `DraftBlock` | `src/core/draft.js` | |
+| §6.5 `ApprovalRecord` | `src/core/approval.js` | 幂等 + 驳回必须带理由 |
+| §6.6 `CorpusQuery/Result` | `src/core/corpus.js` | `source` 必填、空结果必须解释 |
+| §6.7 `SkillDraft` | 🟡 随笔的 `已升skill` 状态 | 文件模板未落 |
+| §6.8 `AnswerEntry` | `src/core/ledger.js` | 只增不改 |
+| §6.9 `IdeaEntry` | `src/core/ideas.js` | |
+| §7.3 派单规则 | `src/core/budget.js` | 六条规则枚举化 |
+| §7.4 图片策略 | `src/host/reasoner.js` + `attachmentRegistry` | 落盘侧待做 |
+| §7.5 结构性约束 | `src/core/conclusion.js` | |
+| §8.1 题页模板 | `src/core/template.js` `renderPuzzlePage` | |
+| §8.2 人的思路 vs 理解 | 题页两节 | |
+| §8.3 草稿区物理形态 | `src/board/local.js` | 等 U1 定腾讯文档粒度 |
+| §8.4 写入分级 | `SECTION_POLICY` + `sectionPolicy` | 工具层强制 |
+| §8.5 答案册页 | `renderLedgerPage` | 空缺显式留行 |
+| §8.6 随笔页 | `renderIdeaPage` | |
+| §9 语料 | `src/core/corpus.js` + `src/corpus/index.js` | P3 |
+| §10 经验沉淀 | 🟡 | |
+| §11 R1–R19 | 见每张表旁的 `R#` 注释 | 大部分在 core 里有对应校验 |
+| §13 P0 | `scripts/p0/run.mjs`、`scripts/p0/qq-token.mjs` | 7 项探针：核心/闭环/bundle/路由/QQ/腾讯文档/CDP |
+| §13 P1 | 已达成（本机闭环） | 腾讯文档后端未换 |
+| §13 P2 | 派单链路已搭，续接未做（D-4） | |
+| §14 U1–U15 | `docs/status.md` §3 | |

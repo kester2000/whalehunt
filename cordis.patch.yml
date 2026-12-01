@@ -1,0 +1,143 @@
+# 鲸寻 bundle 的 Loader 补丁。一装即插入六行：Host 状态层、自检、浏览器、语料、QQ 通道，以及鲸寻的 agent preset。
+#
+# 行顺序有意义：Host 行必须先于 preset 行，preset 里的工具才拿得到服务。
+# 子会话可选模型：给**新开的**会话盖一份授权策略。
+#
+# 为什么写在这里而不是 profile patch：`enabled` / `allowedModels` 是 volatile 配置，
+# 归 DSH 的配置编辑器所有；而本 bundle 的 patch 本身就是 loader 层，覆盖同 id 的行即可。
+# 注意：策略在 agent/created 时写进 session，所以已存在的会话不会变，只影响新会话。
+#
+# 只有「鲸寻」的 Host 派单（服务层 startActivation）不受这张表约束——它只要求路由已注册。
+# 这张表是为了让模型面的 subagent 工具（以及 Settings 里的选择器）也能选到 glm。
+- id: subagent-model-selection-settings
+  name: '@deepseek-ai/dsh-tool-subagent/model-selection-settings'
+  config:
+    enabled: true
+    allowedModels:
+      - provider: glm
+        model: glm-5.4
+      - provider: deepseek-account
+        model: deepseek-flash
+      - provider: deepseek-account
+        model: deepseek-v4-pro
+- insert:
+    - id: whalehunt-host
+      name: '@whalehunt/whalehunt/host'
+      config:
+        # 推理子会话的路由（U11）。provider/model 需要在 profile 的 llm-pi-ai 里先注册。
+        # 2026-12-01 实测：glm-5.4 走智谱 coding-plan 端点，收图正常（红方块 → 答"红色"）。
+        reasonerProvider: glm
+        reasonerModel: glm-5.4
+    - id: whalehunt-doctor
+      name: '@whalehunt/whalehunt/doctor'
+      config:
+        credentialRef: GLM_API_KEY
+        probe:
+          - ['glm', 'glm-5.4']
+          - ['deepseek-account', 'deepseek-flash']
+    - id: whalehunt-browser
+      name: '@whalehunt/whalehunt/browser'
+      config:
+        # 接管已登录的 Chrome：需要它以 --remote-debugging-port=9222 启动（U2）。
+        endpoint: http://127.0.0.1:9222
+    - id: whalehunt-corpus
+      name: '@whalehunt/whalehunt/corpus'
+      config:
+        # 语料库清单在 P3 出（U7）。空数组时工具只会说"库里没有"，不会瞎编。
+        catalogs: []
+    - id: whalehunt-qq
+      name: '@whalehunt/whalehunt/qq'
+      config:
+        # 没有填 appId/appSecret 时插件保持待命，不会去连 QQ。
+        appId: ''
+        appSecret: ''
+    - id: preset-whalehunt
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: whalehunt
+        name: 鲸寻
+        description: 解谜队友：四段式白板、答案册、群审回填与推理派单。
+        order: 50
+        plugins:
+          - id: whalehunt-persona
+            name: '@whalehunt/whalehunt/preset'
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              # 必填：不写会让整个 preset 变成 broken（选择器里直接看不到鲸寻）。
+              sampleOverCapGlobResults: false
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              customSkillDirs:
+                - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')
+                # 鲸寻自己沉淀的技巧（§10 技巧轨）：先写草稿区，人审过才进这里。
+                - 'D:/code/whalehunt/skills'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              allowParallelInProgress: true
+          - id: whalehunt-tools
+            name: '@whalehunt/whalehunt/tools'
+          - id: delegation
+            name: cordis:group
+            group: true
+            config:
+              - id: tool-subagent-control
+                name: '@deepseek-ai/dsh-tool-subagent-control'
+                config:
+                  interrupt: false
+              - id: tool-subagent
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: spawn
+                  toolName: subagent
+                  modelSelection: true
+                  modelDiscovery: true
+              - id: tool-subagent-fork
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: fork
+                  toolName: subagent_fork
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024

@@ -1,0 +1,163 @@
+# 进度与偏差看板
+
+> 改这里之前先问一句：这条改动会不会让设计书某一节变成谎言？会，就同步改设计书的 §15 变更记录。
+
+## 1. 已完成（可验证）
+
+| 设计书 | 实现 | 验证方式 |
+|---|---|---|
+| §6.1 归一化事件 | `src/core/events.js` | `test` |
+| §6.2 派单 Brief（五条硬约束） | `src/core/brief.js` | `test/ideas-brief.test.js` |
+| §6.3 Outcome（anomalies 必填） | `src/core/brief.js` `buildOutcome` | `test` |
+| §6.4 草稿块与状态机 | `src/core/draft.js` | `test/service.test.js` |
+| §6.5 审批记录与幂等 | `src/core/approval.js` | `test/approval-routing-conclusion.test.js` |
+| §6.6 语料查询契约 | `src/core/corpus.js` | `test/template-corpus-budget.test.js` |
+| §6.8 答案条目与规范化 | `src/core/answer.js` + `src/core/ledger.js` | `test` |
+| §6.9 随笔条目 | `src/core/ideas.js` | `test/ideas-brief.test.js` |
+| §7.3 派单规则与预算 | `src/core/budget.js` | `test` |
+| §7.5 结论来源校验（D23） | `src/core/conclusion.js` + `whalehunt_submit_conclusion` | `test/service.test.js` |
+| §8.1–8.6 白板结构与写入分级 | `src/core/template.js` + `src/board/local.js` | `test/service.test.js` |
+| §4.2 Host 最小状态层 | `src/host/state.js` + `src/host/service.js` | `test/service.test.js` |
+| §5.3 审批双写（D24） | `service.answerApproval` | `test/service.test.js`（含回滚路径） |
+| §5.4 收尾沉淀 | 🟡 只有「收尾」节与随笔升格，skill 提案流程未做 | — |
+| §4.3 agent 层 | `src/preset/` + `src/tools/` | profile 里 `preset-whalehunt` 行 active |
+| §4.4 / D13 浏览器取题 | `src/browser/cdp.js` + `src/browser/index.js` + `whalehunt_browse` | `test/browser.test.js`（协议层用假传输，不需要 Chrome） |
+
+## 2. 明确的偏差（不是遗漏，是有意的）
+
+### D-1 状态层用单文档 JSON，而不是 DSH storage domain
+
+- **设计说**：§4.2「放在 DSH 的本地存储域中，只用 KV」。
+- **实际**：`$DSH_HOME/whalehunt/state.json` 一个文档 + 进程内串行队列 + 原子 `rename`。
+- **原因**：D24 要求「主区与答案册同一次审批两处落笔」。`dsh-storage-domain` 只有**单表** `update` 的原子性，没有跨表事务；一个文档的 `rename` 一次带上全部变更，语义更强。另外 `defineDomain` 需要 zod schema，跨包解析没验证过，一失败整个插件就不加载。
+- **代价**：整份状态在内存里；体量按「一场比赛」算没问题，跨比赛要多开目录。
+- **何时回头**：如果状态超过几 MB，或需要多进程写入，改用 storageDomain 的 `per-record` 布局，接口保持不变（`StateStore` 是唯一改动点）。
+
+### D-2 Host 服务用模块单例 + `ctx.provide`，不是 Cordis `Service`
+
+- **原因**：Host 行与 preset 行在同一个包里，模块单例天然共享；`Service` 基类要 import `@deepseek-ai/cordis`，而 profile 里没有这个包，解析失败会让四个行一起挂。
+- **代价**：不进 inspection 的强类型服务表（仍在尝试 `ctx.provide`）。
+- **何时回头**：确认 `@deepseek-ai/cordis` 可从安装目录稳定解析之后。
+
+### D-3 工具 schema 用自己的 40 行 DSL，不是官方 `defineTool`
+
+- **原因**：同 D-2 的解析风险。`register()` 只要求 `parameters` 是合法的原始 JSON Schema，编译结果一致。
+- **代价**：没有官方的参数预校验（每个工具在自己的 `execute` 里抛中文原因，反而更利于模型纠正）；没有 `presentationMeta`。
+
+### D-4 派单每次新建子会话，暂不续接
+
+- **设计说**：§7.3「每题一个、续接、不重建」。
+- **实际**：v0 每次派单 `startActivation` 一个新子会话，Brief 里带齐 priorAttempts 与答案集。
+- **原因**：续接要用 `ctx.subagents.sendMessage(childId, …)`，而它的返回是 messageId，结构化结果是从父会话的异步注入来的，拿不到 `result.structured`；`prompt()` 这条路径又要求处理冷恢复与授权。v0 先用「每次带着完整材料重开」保证语义正确。
+- **代价**：成本更高（重复材料）。
+- **何时回头**：P2，把 `puzzleId → childId` 记进 `state.sources`，续接时走 `prompt()` 并订阅子会话的 `assistant/message` 取 `structured_output`。
+
+### D-5 单 bundle 分层目录，不是 pnpm workspace monorepo
+
+- **任务说**：monorepo 骨架。
+- **实际**：一个可安装包 `@whalehunt/whalehunt`，用 `exports` 暴露 `./host`、`./browser`、`./corpus`、`./qq`、`./tools`、`./preset`，每个子路径是一行插件；**目录分层代替了包分层**。
+- **原因**：① DSH 的 `install_bundle` 以"一个目录 = 一个 bundle"为单位，拆成多包就要装多次、版本要对齐；② preset 里的工具行要解析到同包 subpath，拆包会让服务单例变成两份（Host 一份、preset 一份），状态就分叉了；③ link 安装下改文件即生效，拆包会变成"改一行要重装一个包"。
+- **代价**：没有逐包独立的版本号与发布粒度；`src/core` 的边界靠约定（它不 import 任何 DSH 包，用测试守住）。
+- **何时回头**：某一层需要独立发版（例如语料要单独打数据包），再把它拆成独立包，由 bundle 声明依赖。
+
+## 3. 待解（按优先级）
+
+| # | 事项 | 卡在哪 | 下一步 |
+|---|---|---|---|
+| U11 | GPT Astra6.2 / GLM 路由 | **配置已落盘，等一次 DSH 重启** | 重启后 `list_subagent_models` 应出现 `glm`；再验「派单 → 子会话收到图像块」（详见 `docs/models.md`） |
+| U1 | 腾讯文档节点粒度 | 连接器 disconnected | 人在 DSH 里登录连接器；再看它暴露的节点操作，决定 `#3-主`/`#3-草稿` 两节点还是同文档双区块 |
+| U2 | CDP 接管已开 Chrome | 适配层已实现；本机 9222 没开 | 带 `--remote-debugging-port=9222` 重启 Chrome，跑 `node scripts/p0/run.mjs` 看第 7 项转绿 |
+| §4.1 | QQ WebSocket 握手 | 未实现（有凭据可验） | 先跑 `node scripts/p0/qq-token.mjs`；再实现 `identify`/心跳/`GROUP_AT_MESSAGE_CREATE` |
+| R9 | 入站图片落盘 | 需要 `ctx.attachments.saveImage` 真实签名 | 与 QQ 握手一起做；落盘后登记进 `attachmentRegistry` |
+| U3 | 审批能否挂 30 分钟 | 代码上能（`approval/request` 无内部超时） | 用探针实测一次；注意 Web 端 `ui-approval` 会先抢走请求，需要 `prepend: true` |
+| U13 | 答案规范化边界 | 已按「全角折半角 + Unicode 标点/符号全剥 + 码点长度」实现 | 拿真实比赛的答案回归一遍 |
+| U6 | 阈值与上限 | 用了初值（卡壳 8 轮 / 置信 0.7 / 单题 12 次派单 / 40 万 token） | 一局真实比赛后校准 |
+| P3 | 语料数据源清单 | 未开工 | 先列「哪些库、多大、怎么建」，再建 2~3 个 |
+
+## 5. 配置清单（2026-12-01 重启后核对）
+
+证据来源：`list_plugins`（行状态）、`~/.dsh/whalehunt/doctor.json`（进程内自检）、`scripts/p0/run.mjs`。
+
+### 5.1 已配好且有证据
+
+| 项 | 值 | 证据 |
+|---|---|---|
+| 六行插件 | host / doctor / browser / corpus / qq / preset-whalehunt | 全部 `fiberPhase: active` |
+| 推理路由 | `glm` → `glm-5.4`，`input: ["text","image"]` | doctor：`routes["glm/glm-5.4"].ok = true` |
+| 凭据 | `GLM_API_KEY` 在 `.credentials.yaml` 的 `refs` | doctor：`configured: true`、`source: file` |
+| 鲸寻派单指向 | `reasonerProvider: glm` / `reasonerModel: glm-5.4` | 本仓库 patch |
+| 子会话可选模型 | `enabled` + glm-5.4 / deepseek-flash / deepseek-v4-pro | 本仓库 patch（**只对重启后新建的会话生效**，策略在 `agent/created` 时盖章） |
+| 数据目录 | `~/.dsh/whalehunt/`（state.json、board/、doctor.json） | 文件存在 |
+| 技巧库目录 | `D:/code/whalehunt/skills` | 已加进 preset 的 `skill-filesystem.customSkillDirs` |
+
+> **一个必须记住的运行时事实**：Host 进程里 `DSH_HOME` 和 `DSH_PROFILE` 都是 **null**（doctor 实测）。任何插件都不能用 `$DSH_HOME` 拼路径，必须回退到 `os.homedir()/.dsh`——`src/host/state.js` 的 `defaultDataDir()` 就是这么写的，doctor 踩过一次并已修好。
+
+### 5.2 还差配置（需要人动手）
+
+| # | 事项 | 卡在哪 | 谁做 |
+|---|---|---|---|
+| 1 | QQ 凭据 | `whalehunt-qq.appId/appSecret` 为空，通道保持待命 | 人填 → 我跑 `scripts/p0/qq-token.mjs` 验 |
+| 2 | 腾讯文档 | 连接器 `disconnected`，白板仍是本地文件后端 | 人登录一次 |
+| 3 | Chrome CDP | 9222 端口没开 | 人带 `--remote-debugging-port=9222` 重启 Chrome |
+| 4 | 「接收所有消息」 | 机器人后台开关（R7 要看群讨论才需要） | 人在后台开 |
+| 5 | 语料数据源（U7） | 还没列「哪些库、多大、怎么建」 | 人定选型，我建库 |
+| 6 | 阈值校准（U6） | 卡壳 8 轮 / 置信 0.7 / 单题 12 次派单是初值 | 一局真实比赛后一起调 |
+
+### 5.3 还差实现（不需要外部条件，我可以继续）
+
+| # | 事项 | 对应 |
+|---|---|---|
+| 1 | QQ WebSocket 握手 + 入站图片落盘 + 审批应答者 | §4.1、R9、U3 |
+| 2 | `TencentDocsBoard`（与 `LocalBoard` 同接口） | §8.3、U1 |
+| 3 | 派单续接（同题复用子会话，上下文过 60% 重开） | §7.3、D-4 |
+| 4 | 收尾沉淀与「建议做成工具」提案流程 | §5.4、§10 |
+| 5 | 一致性校验（主区 vs 答案册）暴露成工具 | R18 |
+| 6 | 语料统一检索 + 目录查询的真实实现 | §6.6、P3 |
+
+### 5.4 只有真实会话能验的三件事
+
+1. 「鲸寻」preset 是否真的挂上 14 个工具（新开会话看工具列表）。
+2. `whalehunt_dispatch` 派一次 GLM 子会话，**从子会话日志确认收到的是图像块**——这一步才算 D11 验过。
+3. 审批能否挂起 30 分钟（U3）：注意 Web 端 `ui-approval` 会先抢走请求，外部应答者必须 `prepend`。
+
+### 5.5 首次真实派单记录（2026-12-01 16:09，`#T1`）
+
+从子会话日志（`~/.dsh/sessions/--D-code-whalehunt--/26459749-…/session.v4.jsonl.zstd`，23 个事件）解出的证据：
+
+- `subagent/descriptor`：`provider: spawn`、`agentProvider: glm`、`agentModel: glm-5.4`、`mode: continuable`
+- `request/header`：`{provider: glm, model: glm-5.4}`
+- `assistant/message`：`inputTokens 10612 / outputTokens 2599`
+- `tool/call`：`structured_output` —— 结构化结论确实走通，不是解析文本猜的
+- 输入是一个文字块（Brief 正文），**没有图像块**——因为这轮没有图，符合预期
+
+两个由此暴露的问题：
+
+1. **子会话在界面上不可见**：它有 `origin: subagent`、`delegationDepth: 1`，不进左侧顶层会话列表；而派单走的是服务层 `startActivation`，也不生成 `subagent` 工具卡片。已给子会话加名字（`#T1` → `qT1`），让它以「父/子」形式出现在 subagent 树里；**只对重装后新建的会话生效**（已有会话保留启动时的插件版本）。
+2. **上下文窗口用了 pi-ai 默认的 1,000,000**：`request/context` 实测 `contextWindow: 1000000`，不是 GLM-5.4 的真实上限。短派单碰不到，但长材料会撞硬报错。补法是在 `llm-pi-ai` 的该模型下加 `contextWindow: 131072`——这个文件在 DSH 运行时被占用，**要关掉 DSH 才能改**，或在「设置 → Models」里改。
+
+### 5.6 首次闭环验证与三处修复（2026-12-01 18:06–19:05，`#T1` 验链）
+
+已跑通并留痕（全部可在 `state.json` / `board/` 里核对）：
+
+- 派单记账：`budgets.dispatches` 1→2，`sources[f3aead50].produced = ["answer_candidate"]`。
+- **D23 负向验证**：用伪造的子会话 id 提交结论 → 被拒（`UNKNOWN_CONCLUSION_SOURCE`），说明"没有来源写不进去"是结构约束而不是提示词。
+- 闭环后半段首次跑通：`submit_conclusion` → 草稿 v3 → `propose_conclusion` → `ap-1`（binding 待审、`channel.log` 外发且答案脱敏为「没…（3 字）」）→ 人回「过」→ 主区「结论候选」一行 + 答案册 `a-1`（已确认，provenance 齐全）→ 草稿 v3 转 approved、binding 已回填 → 再判一次为 no-op（幂等成立）。
+
+顺带修掉三处（`src/host/service.js`、`src/core/template.js`，测试从 79 项加到 80 项）：
+
+1. **答案册整页从没生成**：`LocalBoard.renderLedger` 全仓没有调用点，`board/ledger.md` 不存在——账本只在 state 里，白板页是空的。新增 `service.syncLedgerPage()`，审批通过后重建整页；失败不吞，错误进工具输出。线上旧数据已用一次性脚本补出。
+2. **「结论候选」每审一次多一张表**：`renderConclusionRow` 原来返回「表头 + 行」，append 后页面留两张表（第一张空）。改为只返回行，新增 `core/template.js: appendConclusionRow()` 统一维护表头与历史戳。
+3. **`binding.pageVersion` 不跟页面走**：回填、驳回、写草稿三条路径都补上版本号，否则「主区版本」这个戳是假的。
+
+仍未验（D11 图像块）：本会话工具面没有 `whalehunt_attach_image`（调用返回 unknown tool），而源码 `TOOLS` 是 15 个。时间戳上进程启动（17:31:2x）早于该工具落盘（17:31:31），怀疑是模块加载快照——**需重启 DSH 后新开会话再验一次「派单 → 子会话收到 image 块」**。
+
+另记一笔旧账：验证前发现较早一次派单的 `#T1#v2` 与派单记录曾从 `state.json` 消失（题页还留着），像丢过一次更新；本轮派单记账正常，根因未查明。
+
+## 6. 下一步建议顺序
+
+1. **重启 DSH 后验 D11**：新开「鲸寻」会话，确认工具面出现 `whalehunt_attach_image`（应为 15 个），用 `sample/no-time.png` 登记原图 → 派单带 `附件:no-time.png` → 到子会话日志确认 `image` 块。这是唯一没被验证的核心链路。
+2. **QQ 凭据 + 握手**：凭据一到，先验 token 再写 WebSocket，同时把图片落盘接到 `attachmentRegistry`。
+3. **浏览器**（U2）：带调试端口重启 Chrome，第 7 项探针转绿后用 `whalehunt_browse` 抓一道真题。
+4. **腾讯文档后端**（U1）：连接器登录后写 `TencentDocsBoard`，`LocalBoard` 留着当离线调试后端。
+5. **查那次状态丢失**：`#T1#v2` 与派单记录消失的根因（单文档 + 多实例/重载的丢失更新），再决定要不要给 `StateStore` 加写前比对。
+6. **meta 链路**：`answers_for_round` → 答案集注入 → meta 派单，还没跑过一次真单。

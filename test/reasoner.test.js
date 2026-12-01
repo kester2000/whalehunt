@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import { buildBrief } from '../src/core/brief.js'
+import { childName, createDshReasoner, guessMediaType, saveLocalImage, toDispatchReply } from '../src/host/reasoner.js'
+
+test('子会话只交结构化结论、不产文本时，回复要自己渲染出来', () => {
+  const reply = toDispatchReply(
+    { childId: '26459749-0000-0000-0000-000000000000' },
+    {
+      output: [],
+      structured: {
+        expect: 'hypothesis',
+        sawWhat: ['只有文字材料，没有原图'],
+        hypotheses: [{ claim: '画谜', basis: 'NO TIME 的排版', howToVerify: '看原图字距', confidence: 0.35 }],
+        answerCandidate: null,
+        anomalies: ['没有原图'],
+      },
+    },
+  )
+  assert.match(reply.text, /\*\*假设\*\*/)
+  assert.match(reply.text, /画谜/)
+  assert.match(reply.text, /没有原图/)
+  assert.doesNotMatch(reply.text, /没有返回文本/)
+  assert.equal(reply.sourceId, '26459749-0000-0000-0000-000000000000')
+  assert.equal(reply.produced, 'hypothesis')
+  assert.deepEqual(reply.anomalies, ['没有原图'])
+})
+
+test('子会话有文字回复时优先用原文，不被结构化摘要顶掉', () => {
+  const reply = toDispatchReply(
+    { name: 'qT1' },
+    { output: [{ type: 'text', text: '我认为是画谜，理由是三行排布。' }], structured: { hypotheses: [{ claim: '别的假设' }] } },
+  )
+  assert.equal(reply.text, '我认为是画谜，理由是三行排布。')
+  assert.equal(reply.sourceId, 'qT1')
+})
+
+test('既没有文字也没有结构化结果时，明确说这一单白跑了', () => {
+  const reply = toDispatchReply({ childId: 'x' }, { output: [], structured: null })
+  assert.match(reply.text, /白跑/)
+  assert.equal(reply.newHypothesis, false)
+})
+
+test('有答案候选时标记成 answer_candidate（结论来源校验要用它）', () => {
+  const reply = toDispatchReply({ childId: 'x' }, {
+    output: [],
+    structured: { answerCandidate: { answer: 'NO TIME', confidence: 0.8 }, hypotheses: [] },
+  })
+  assert.equal(reply.produced, 'answer_candidate')
+  assert.equal(reply.newHypothesis, true)
+  assert.match(reply.text, /NO TIME/)
+})
+
+test('子会话名从题号派生：只留小写字母数字（DSH 只收小写、以字母开头）', () => {
+  assert.equal(childName('#T1'), 'qt1')
+  assert.equal(childName('#2-3'), 'q23')
+  assert.equal(childName('#M1'), 'qm1')
+  assert.equal(childName('#'), 'qx')
+  for (const id of ['#T1', '#2-3', '#M1', '#']) {
+    const name = childName(id)
+    assert.match(name, /^[a-z][a-z0-9-]{0,31}$/, `${id} → ${name} 必须是 DSH 合法名字`)
+    assert.notEqual(name, 'lead')
+  }
+})
+
+test('派单撞名时不失败：改序号，最后退回匿名', async () => {
+  const brief = buildBrief({
+    puzzleId: '#T1',
+    question: '这题像什么题型？',
+    expect: 'hypothesis',
+    materials: [{ kind: 'text', ref: '文档:#T1/题面' }],
+    priorAttempts: [],
+  })
+  /** @type {string[]} */
+  const attempted = []
+  const subagents = {
+    async startActivation(spec) {
+      attempted.push(spec.name ?? '(匿名)')
+      // 前两次撞名，第三次才接受。
+      if (attempted.length <= 2) {
+        throw Object.assign(new Error(`agent name ${JSON.stringify(spec.name)} is already used`), {
+          code: 'DUPLICATE_AGENT_NAME',
+        })
+      }
+      return { childId: 'sa-1', result: Promise.resolve({ output: [], structured: { anomalies: [] } }) }
+    },
+  }
+  const port = createDshReasoner({}, { reasonerProvider: 'glm', reasonerModel: 'glm-5.4' })
+  await port.dispatch({ brief, agent: { id: 'lead' }, ctx: { subagents } })
+  assert.deepEqual(attempted, ['qt1', 'qt1-2', 'qt1-3'])
+})
+
+test('图片登记：按扩展名猜媒体类型，非图片被拒', async () => {
+  assert.equal(guessMediaType('a.PNG'), 'image/png')
+  assert.equal(guessMediaType('b.jpeg'), 'image/jpeg')
+  assert.equal(guessMediaType('c.webp'), 'image/webp')
+  assert.equal(guessMediaType('d.txt'), 'application/octet-stream')
+
+  const dir = await mkdtemp(join(tmpdir(), 'whalehunt-attach-'))
+  try {
+    const png = join(dir, 'q1.png')
+    await writeFile(png, Buffer.from('89504e470d0a1a0a', 'hex'))
+    const saved = []
+    const ctx = {
+      attachments: {
+        async saveImage(input) {
+          saved.push(input)
+          return { attachmentId: 'sha-' + input.name, mediaType: input.mediaType, bytes: input.data.length }
+        },
+      },
+    }
+    const result = await saveLocalImage(ctx, { path: png, name: 'img3' })
+    assert.equal(result.ref, '附件:img3')
+    assert.equal(result.mediaType, 'image/png')
+    assert.equal(saved.length, 1)
+    assert.equal(saved[0].name, 'img3')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('图片登记：没有 attachments 服务时明确报错，不假装成功', async () => {
+  await assert.rejects(() => saveLocalImage({}, { path: 'x.png' }), (error) => /attachments/.test(error.message))
+})

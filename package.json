@@ -1,0 +1,44 @@
+{
+  "name": "@whalehunt/whalehunt",
+  "version": "0.1.0",
+  "private": true,
+  "description": "鲸寻 · puzzlehunt 解谜助手：QQ 通道、腾讯文档白板、语料检索与推理派单，全部以 DeepSeek Harness 插件形态存在。",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./host": "./src/host/index.js",
+    "./browser": "./src/browser/index.js",
+    "./doctor": "./src/doctor/index.js",
+    "./board": "./src/board/index.js",
+    "./corpus": "./src/corpus/index.js",
+    "./qq": "./src/qq/index.js",
+    "./tools": "./src/tools/index.js",
+    "./preset": "./src/preset/index.js",
+    "./core/*": "./src/core/*",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "test": "node --test test/",
+    "p0": "node scripts/p0/run.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "files": [
+    "src",
+    "scripts/p0",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md"
+  ]
+}
