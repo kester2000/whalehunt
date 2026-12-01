@@ -52,6 +52,12 @@
 - **代价**：成本更高（重复材料）。
 - **何时回头**：P2，把 `puzzleId → childId` 记进 `state.sources`，续接时走 `prompt()` 并订阅子会话的 `assistant/message` 取 `structured_output`。
 
+> **2026-12-01 复核（读安装包里的 `@deepseek-ai/dsh-subagent`）**：续接的真实入口是
+> `subagents.sendMessage(sender, targetId, content, options)`，它**只返回被接受的 inbox 消息 id**，
+> 没有结果 promise；结构化产出来自父会话的异步注入（settlement）。所以要续接，必须自己订阅
+> `assistant/message` 并做超时/中止，收益不抵风险——v0 的「每次带齐材料重开」继续保留，
+> D-4 不改，等有稳定的「等待子会话回合结束」接口再说。
+
 ### D-5 单 bundle 分层目录，不是 pnpm workspace monorepo
 
 - **任务说**：monorepo 骨架。
