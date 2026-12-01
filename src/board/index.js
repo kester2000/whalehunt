@@ -2,23 +2,29 @@
  * 白板后端的唯一入口（§8.3）。
  *
  * 编排层只认 `BoardPort` 这一套方法（见 `test/board-contract.test.js` 的契约测试），
- * 换后端不应该改编排层一行。现在只有 `local`；腾讯文档要等你连上连接器、
- * 把节点粒度（U1）定下来之后再实现——**在此之前不会静默回退到本地文件**。
+ * 换后端不应该改编排层一行。现有两个实现：
+ * - `local`：`<数据目录>/board/*.md`，离线调试用；
+ * - `tencent-docs`：一个智能文档 = 一块白板，每题一页（U1 的形态已实测确定）。
+ *
+ * 注意：腾讯文档后端是**懒连接**的——构造时不碰网络，第一次读写才去读 token
+ * 并连 MCP。这样 token 没配好不会把整个 Host 插件拖挂，而是在需要白板时给出
+ * 一条「先跑 scripts/tencent-oauth.mjs」的明确错误。
  * @module @whalehunt/whalehunt/board
  */
 import { WhaleError } from '../core/errors.js'
 import { LocalBoard } from './local.js'
+import { TencentDocsBoard, defaultRegistryPath } from './tencent-docs.js'
 
-export { LocalBoard }
+export { LocalBoard, TencentDocsBoard }
 
 /** 已实现的后端。 */
-export const BOARD_BACKENDS = Object.freeze(['local'])
+export const BOARD_BACKENDS = Object.freeze(['local', 'tencent-docs'])
 
 /**
  * 按配置造一个白板后端。
- * @param {{backend?: string, dir: string}} options 后端名与数据目录。
+ * @param {{backend?: string, dir: string, boardOptions?: Record<string, any>}} options 后端名、数据目录与后端专属参数。
  * @returns {{board: any, backend: string}} 后端实例与名字。
- * @throws {WhaleError} 后端未实现或名字不认识时抛错（宁可启动失败，也不要悄悄换后端）。
+ * @throws {WhaleError} 后端名字不认识时抛错（宁可启动失败，也不要悄悄换后端）。
  */
 export function createBoard(options) {
   const backend = options.backend ?? 'local'
@@ -26,11 +32,15 @@ export function createBoard(options) {
     return { board: new LocalBoard({ dir: options.dir }), backend }
   }
   if (backend === 'tencent-docs') {
-    throw new WhaleError(
-      'BOARD_UNAVAILABLE',
-      '腾讯文档白板后端还没实现（U1）：先在 DSH 的插件页连上腾讯文档连接器，'
-      + '确认「一道题一个文档」还是「同文档双区块」之后再接。在此之前请用 board: local。',
-    )
+    const boardOptions = options.boardOptions ?? {}
+    const board = new TencentDocsBoard({
+      fileId: boardOptions.fileId ?? null,
+      docTitle: boardOptions.docTitle ?? '鲸寻白板',
+      ...(boardOptions.tokenPath === undefined ? {} : { tokenPath: boardOptions.tokenPath }),
+      registryPath: boardOptions.registryPath ?? defaultRegistryPath(options.dir),
+      ...(boardOptions.mcp === undefined ? {} : { mcp: boardOptions.mcp }),
+    })
+    return { board, backend }
   }
   throw new WhaleError(
     'BOARD_UNAVAILABLE',

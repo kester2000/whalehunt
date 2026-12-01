@@ -30,8 +30,12 @@ export const name = 'whalehunt-host'
  */
 export async function apply(ctx, config = {}) {
   const dir = config.dataDir ?? process.env.WHALEHUNT_DATA_DIR ?? defaultDataDir()
-  // 白板后端：没配就是 local；配了未实现的后端会**启动即报错**，而不是悄悄回退（§8.3、U1）。
-  const { board } = createBoard({ backend: config.board ?? 'local', dir })
+  // 白板后端：没配就是 local；腾讯文档是懒连接（token 没配好不会拖挂 Host）。
+  const { board } = createBoard({
+    backend: config.board ?? 'local',
+    dir,
+    boardOptions: config.boardOptions ?? {},
+  })
   // 每次 apply 都换一个新实例（不是 getSingleton 的"先到者赢"）：
   // 重载后状态层要从盘上重新读一份，推理端口的兜底 ctx 也要换成**这次**的。
   // 工具侧每次调用都从登记表现取，所以会立刻用上新的。

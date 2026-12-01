@@ -93,13 +93,21 @@ node scripts/p0/run.mjs            # 期望：4 通过 / 2 阻塞 / 2 待验
 
 ## 8. 可选：腾讯文档白板
 
-1. 确认连接器已装：profile 的 `package.json` 里有 `@deepseek-ai/dsh-tencent-docs`（本项目 profile 已装）；
-2. 打开 Web 侧边栏 **插件**页 → 腾讯文档 → **连接**，完成 OAuth（授权 `docs:read docs:write docs:manage`）；
-3. 连上后模型侧会出现 `mcp__tencent-docs__load_tools`（工具按需加载，共约 225 个）；
-4. 白板后端切换：把 `cordis.patch.yml` 的 `whalehunt-host.config` 加上 `board: tencent-docs`——
-   **只有后端实现完成之后才会生效**，现在选它会在启动时报 `BOARD_UNAVAILABLE`（这是有意的：不静默回退）。
+官方连接器（`@deepseek-ai/dsh-tencent-docs`）要 DSH **0.2.3** 的 `mcpManager` OAuth；0.2.2 的
+管理器没有 OAuth 流程，装了也授权不了。所以走自建链路：
 
-当前白板落在 `%USERPROFILE%\.dsh\whalehunt\board\`（本地文件后端，接口与腾讯文档后端同形）。
+1. `node scripts/tencent-oauth.mjs` —— 脚本会打印一个授权 URL，在**本机浏览器**打开并点「授权」；
+   token 落到 `%USERPROFILE%\.dsh\whalehunt\tencent-oauth.json`（一年有效，别提交）；
+2. 脚本会告诉你/或手动建一份「智能文档」，把它的 `fileId` 填进 profile：
+   `whalehunt-host.config.board: tencent-docs` + `boardOptions.fileId`；
+3. **完整重启 DSH**（`board` 在 Host 启动时读取）。
+
+之后白板就是一个智能文档：每题一页（标题 `#T1`）、`答案册` 一页、`随笔` 一页。
+读回是 MDX，由 `src/board/tencent-docs.js` 折成模板用的 Markdown 子集。
+
+验收：新建一道题 → 文档里出现 `#T1` 页 → 写一节 → 页面上能看到；`node --test` 里白板契约两条都过。
+
+当前默认仍是本地文件后端 `%USERPROFILE%\.dsh\whalehunt\board\`（离线调试用）。
 
 ## 9. 数据目录
 

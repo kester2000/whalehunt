@@ -292,14 +292,44 @@ Cordis 在未声明 inject 时，**读 `ctx.attachments` 会抛错**，不是返
 
 **结论**：链路只差「模型真的回话」这一步；要么等订阅后端恢复，要么临时把 `reasonerProvider/Model` 换成 doctor 里同样 `ok=true` 且收图的 `deepseek-account/deepseek-flash`（会退化成主循环同款快模型，只适合验证与应急，改完要再重启一次）。
 
-**当前数字**：`node --test` **109 项全绿**（Node 24 下 `node --test test/` 会挂，脚本已改）；工具面 **18 个**；`doctor-env` **18/20**（只剩 QQ、Chrome 两个可选项）。
+**当前数字**：`node --test` **117 项全绿**（Node 24 下 `node --test test/` 会挂，脚本已改）；工具面 **18 个**；`doctor-env` **18/20**（只剩 QQ、Chrome 两个可选项）。
 
-**要人动手的**：QQ 凭据（含后台「接收所有消息」）、**腾讯文档连接器（当前 profile 里根本没装，21:30 重建 profile 时就没了；`p0` 报「连接器没装」属实）→ 插件页安装 + OAuth 登录**、Chrome 带 `--remote-debugging-port=9222` 重启、语料源选型（U7）、真实比赛后的阈值校准（U6）。
+**要人动手的**：QQ 凭据（含后台「接收所有消息」）、Chrome 带 `--remote-debugging-port=9222` 重启、语料源选型（U7）、真实比赛后的阈值校准（U6）。腾讯文档见 §5.14（已不需要装连接器）。
+
+### 5.14 腾讯文档白板接通（2026-12-01 23:0x）
+
+**为什么没用官方连接器**：`@deepseek-ai/dsh-tencent-docs` 在 `apply` 里 `inject(['mcpManager','systemPrompt'])`，靠 `mcpManager` 的 OAuth 能力授权。实测：
+
+- npm 上连接器只有 `0.2.3-alpha.1/2/3`，peer 依赖 `cordis ~4.1.0`（alpha.3 要 `~4.2`）；
+- DSH **0.2.2-rc.5** 带 `mcp-manager`，但它的文档明确写「没有 OAuth 流程」；带 OAuth 的是 **0.2.3** 的 `mcp-manager`；
+- 桌面版更新源（`download.deepseek.com/dsh-desk/feeds/win-x64/nightly.yml`）目前最高 **0.2.2-rc.5**，没有 0.2.3 桌面构建。
+
+结论：官方连接器在这台机器上装不上也授权不了。改走**自建 MCP 客户端**——这条路本来也绕不开：连接器只把腾讯文档工具给**模型**，而白板需要 Host 侧**程序化读写**。
+
+**这条链的物理形态**（实测确定，U1 结案）：
+
+| 层 | 实现 |
+|---|---|
+| 授权 | [`scripts/tencent-oauth.mjs`](../scripts/tencent-oauth.mjs)：动态客户端注册 + 授权码 + PKCE(S256) + 本机 `127.0.0.1:8765` 回调；token 存 `~/.dsh/whalehunt/tencent-oauth.json`（不进仓库，1 年有效，带 refresh_token） |
+| 协议 | [`src/board/tencent-mcp.js`](../src/board/tencent-mcp.js)：Streamable HTTP + JSON-RPC，SSE/JSON 两种响应都解析；腾讯的业务错误在 `content[0].text` 的 `error` 字段里，单独识别 |
+| 白板 | [`src/board/tencent-docs.js`](../src/board/tencent-docs.js)：**一个智能文档 = 一块白板**；每题一页（标题 `#T1`）、`答案册` 一页、`随笔` 一页；整页覆写用 `smartcanvas.overwrite_page`，读回 MDX 再折回模板用的 Markdown 子集 |
+| 接线 | `whalehunt-host.config.board: tencent-docs` + `boardOptions.fileId`；`LocalBoard` 保留作离线调试 |
+
+实测证据（真实账号、真实文档「鲸寻白板」`fileId ETBQEoQcEwoM`）：
+
+- `manage.create_file(smartcanvas)` → 建文档；`smartcanvas.create_page` → 建页；
+- 模板页写入 → 读回：标题/段落/引用/表格/分隔线/列表全部折回模板子集（`\#T0` 这类 JSX 转义会还原）；
+- `TencentDocsBoard` 在真文档上跑通 `ensurePuzzlePage` → `readPuzzleSection`（读到占位）→ `writePuzzleSection`（append）→ 再读；`renderLedger` 写出的整页也能读回 `# 答案册`；
+- 已知代价：新智能文档自带「欢迎使用智能文档」+ 3 个示例子页面（模板内容），不影响按标题查找，但会留在文档树里；要清掉用 `smartcanvas.delete_page`（危险操作，需人确认）。
+
+**还没做的**：这份自建后端要**再重启一次 DSH** 才生效（Host 插件启动时才读 `board` 配置）；重启后 `whalehunt_new_puzzle` / 写节 / 答案册都会直接落到腾讯文档。
+
+**当前数字**：`node --test` **117 项全绿**（新增白板契约 ×5 + MDX 折算 ×3）；工具面 18 个；`doctor-env` 18/20（QQ、Chrome 可选）。
 
 ## 6. 下一步建议顺序
 
-1. **等上游恢复后重派 `#T0`**（重启已在 22:13 做过，请求层已验）：只要 ChatGPT 订阅后端不再返 5xx，这一单跑完就闭环；若要立刻可跑，临时换 `deepseek-account/deepseek-flash` 并再重启一次。
-2. **腾讯文档后端**（U1）：连接器登录后写 `TencentDocsBoard`（套 `test/board-contract.test.js`），`LocalBoard` 留作离线调试。
+1. **重启一次让白板切到腾讯文档**：验证新题建档 → 题页出现在「鲸寻白板」文档里 → 写一节 → 读回；之后所有白板写入都走腾讯文档。
+2. **等订阅后端恢复后重派 `#T0`**：请求层已验，只差模型回话；要立刻跑通可临时换 `deepseek-account/deepseek-flash`（再重启一次）。
 3. **QQ 凭据 + 真实握手**：填 `appId/appSecret` → 验 token → 群里 @ 一次，确认入站图片落盘并登记成 `附件:`。
 4. **浏览器**（U2）：带调试端口重启 Chrome，用 `whalehunt_browse` 抓一道真题。
 5. **语料层（P3）**：先出数据源清单（U7），再建 2~3 个库。

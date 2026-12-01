@@ -8,9 +8,9 @@
 
 | 层 | 状态 |
 |---|---|
-| 领域核心（契约/规范化/台账/筛选/状态机） | ✅ 已实现，109 项 `node --test` 全绿 |
+| 领域核心（契约/规范化/台账/筛选/状态机） | ✅ 已实现，117 项 `node --test` 全绿 |
 | Host 状态层 + 编排（绑定/待审/去重/预算/审批双写） | ✅ 已实现并装进 profile |
-| 白板（本地文件后端，腾讯文档接口同形） | ✅ 可跑 |
+| 白板（本地文件后端 / 腾讯文档后端） | ✅ 两个后端都过同一套契约测试；腾讯文档已实测「建页 → 写 → 读回」 |
 | agent 面工具（18 个） | ✅ 已注册进 `鲸寻` preset（`whalehunt_attach_image` 是最晚加的，旧会话快照里仍是 14 个） |
 | 鲸寻 preset（人格 + 工具面 + fs/bash/subagent/web） | ✅ 已激活 |
 | 浏览器取题（CDP 直连已登录 Chrome） | ✅ 适配层已实现（协议层有测试）；接管需要你带调试端口重启 Chrome（U2） |
@@ -19,7 +19,7 @@
 | 推理子会话（本机：`openai-codex` / `gpt-6.2-astra`） | ✅ 路由与多模态已注册（订阅 OAuth）；GLM 自定义 provider 在本机 DSH 构建注册不出来，见 [docs/models.md](docs/models.md) 顶部更正 |
 | 子会话可选模型（授权表） | ✅ profile 覆盖为 `gpt-6.2-astra` / `deepseek-flash` / `deepseek-v4-pro`，只对重启后新建的会话生效 |
 | 自检行（doctor） | ✅ 每次启动把已注册路由/凭据写成 `~/.dsh/whalehunt/doctor.json`（只在启动时写，别手删） |
-| 腾讯文档后端 | 🔴 **阻塞**：连接器 `disconnected`（U1） |
+| 腾讯文档后端 | ✅ **已接通**（U1）：官方连接器要 DSH 0.2.3 的 OAuth，本机 0.2.2 装不了；改由 `scripts/tencent-oauth.mjs` 一次性授权 + `src/board/tencent-docs.js` 直连托管 MCP |
 
 进度、偏差与待办写在 [docs/status.md](docs/status.md)；设计书章节到代码的映射在 [docs/code-map.md](docs/code-map.md)。
 
@@ -45,8 +45,9 @@ docs/          状态看板与代码映射
 ## 跑起来
 
 ```bash
-node --test          # 109 项领域 + 编排 + CDP 协议测试（Node 24 下别写成 node --test test/）
+node --test          # 117 项领域 + 编排 + 白板契约 + CDP 协议测试（Node 24 下别写成 node --test test/）
 node scripts/p0/run.mjs   # P0 探针，打印当前能验到哪一步
+node scripts/tencent-oauth.mjs   # 腾讯文档白板的一次性 OAuth 授权（token 落在 ~/.dsh/whalehunt/）
 ```
 
 装进 DSH（已经装过）。**改代码后必须重启 DSH**：本包是 link 安装，但插件在进程启动时加载，
@@ -86,9 +87,10 @@ git config core.hooksPath .githooks
 
 ## 未接上的部分
 
-四件事都要外部条件，代码里已经留好接缝（`NO_REASONER` / `unavailable` / `待命`），**不会假装成功**：
+三件事都要外部条件，代码里已经留好接缝（`NO_REASONER` / `unavailable` / `待命`），**不会假装成功**：
 
-- **推理模型**（U11）：本机路由是 **`openai-codex` / `gpt-6.2-astra`**（ChatGPT 订阅 OAuth，text+image，contextWindow 272000），配在 profile 的 `llm-pi-ai` 与 `~/.dsh/.credentials.yaml` 的 OAuth 记录里。仓库默认写的 `glm/glm-5.4` 在本机 DSH 构建注册不出来（自定义 provider 无适配器），原因见 [docs/models.md](docs/models.md) 顶部更正。**改代码/改 profile 后都要完整重启 DSH**。
-- **腾讯文档**（U1）：连接器要人登录一次；接上后把 `LocalBoard` 换成同接口的 `TencentDocsBoard`，编排层不用动。
+- **推理模型**（U11）：本机路由是 **`openai-codex` / `gpt-6.2-astra`**（ChatGPT 订阅 OAuth，text+image，contextWindow 272000），配在 profile 的 `llm-pi-ai` 与 `~/.dsh/.credentials.yaml` 的 OAuth 记录里。仓库默认写的 `glm/glm-5.4` 在本机 DSH 构建注册不出来（自定义 provider 无适配器），原因见 [docs/models.md](docs/models.md) 顶部更正。**改代码/改 profile 后都要完整重启 DSH**。订阅后端高峰会返 `PI_AI_ERROR: servers overloaded`，那是上游容量，不是配置。
 - **QQ 通道**（§4.1）：把 appId/appSecret 填进 `whalehunt-qq.config`，再跑 `node scripts/p0/qq-token.mjs` 确认凭据能用；网关客户端已实现（`src/qq/client.js`），缺真凭据实测。
 - **浏览器接管**（U2）：Chrome 要以 `--remote-debugging-port=9222` 启动一次（会重开窗口，登录态还在）。接上后 `whalehunt_browse` 就能 open/read/click/screenshot；截图会尽量登记成 `附件:` 原图。
+
+> 腾讯文档（U1）已接通：官方连接器依赖 DSH 0.2.3 的 `mcpManager` OAuth，本机 0.2.2 装不了；白板后端直接走腾讯文档托管 MCP（`scripts/tencent-oauth.mjs` 一次性授权 → `src/board/tencent-docs.js`）。详见 [docs/status.md](docs/status.md) §5.14。

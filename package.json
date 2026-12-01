@@ -27,6 +27,7 @@
     "test": "node --test",
     "p0": "node scripts/p0/run.mjs",
     "doctor:env": "node scripts/doctor-env.mjs",
+    "tencent:oauth": "node scripts/tencent-oauth.mjs",
     "check:secrets": "node scripts/check-secrets.mjs",
     "check:secrets:history": "node scripts/check-secrets.mjs --all",
     "check:key": "node scripts/check-key-leak.mjs"

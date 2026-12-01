@@ -133,3 +133,23 @@ startActivation({ provider, label, request: { prompt, parent, agentOptions, outp
 **处理**：别手工删；下次完整启动会自动重写。临时判断路由是否活着，看真实派单的子会话日志（`node scripts/inspect-session.mjs`）比看报告更硬。
 
 **确认**：重启后 `%USERPROFILE%\.dsh\whalehunt\doctor.json` 存在，`at` 是本次启动时间。
+
+## 15. 腾讯文档连接器装不上 / 授权不了
+
+**现象**：插件页没有腾讯文档，或装了却一直连不上；`p0` 报「连接器没装」。
+
+**根因（2026-12-01 实测）**：官方连接器 `@deepseek-ai/dsh-tencent-docs` 依赖 DSH 的 `mcpManager` OAuth 能力。
+
+- npm 上只有 `0.2.3-alpha.x`，peer 要 `cordis ~4.1`（alpha.3 要 `~4.2`）；
+- DSH 0.2.2 有 `mcp-manager` 但**没有 OAuth 流程**（官方文档里列为延期工作）；
+- 桌面更新源最高只到 0.2.2-rc.5，没有 0.2.3 桌面构建。
+
+**处理**：不用连接器，走自建 MCP 客户端：
+
+1. `node scripts/tencent-oauth.mjs` —— 动态注册 + PKCE 授权，浏览器点一次「授权」，token 落到 `%USERPROFILE%\.dsh\whalehunt\tencent-oauth.json`；
+2. profile 里 `whalehunt-host.config` 配 `board: tencent-docs` + `boardOptions.fileId`；
+3. 白板每页对应智能文档的一个页面（`#T1` / `答案册` / `随笔`）。
+
+**确认**：重启后再建档，腾讯文档「鲸寻白板」里出现 `#T1` 页；写一节后 `get_content`/页面里能看到原文。
+
+**注意**：token 是本人账号的一年期授权，别提交、别外发；换账号重跑一次脚本即可（会复用已注册的 client）。

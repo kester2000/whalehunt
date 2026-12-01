@@ -6,18 +6,66 @@ import test from 'node:test'
 
 import { createBoard } from '../src/board/index.js'
 import { LocalBoard } from '../src/board/local.js'
+import { TencentDocsBoard } from '../src/board/tencent-docs.js'
 
-test('后端选择：默认 local，未实现的后端要启动即报错而不是悄悄回退', () => {
+test('后端选择：默认 local；腾讯文档可构造；不认识的后端要启动即报错', () => {
   const dir = 'C:/tmp/x'
   const { board, backend } = createBoard({ dir })
   assert.equal(backend, 'local')
   assert.ok(board instanceof LocalBoard)
-  assert.throws(
-    () => createBoard({ backend: 'tencent-docs', dir }),
-    (error) => error.code === 'BOARD_UNAVAILABLE' && /U1/.test(error.message),
-  )
+
+  // 腾讯文档是懒连接：构造不碰网络，token 没配也不会把 Host 拖挂。
+  const tencent = createBoard({ backend: 'tencent-docs', dir })
+  assert.equal(tencent.backend, 'tencent-docs')
+  assert.ok(tencent.board instanceof TencentDocsBoard)
+
   assert.throws(() => createBoard({ backend: 'nope', dir }), (error) => /可选/.test(error.message))
 })
+
+/**
+ * 假的 MCP：在内存里模拟腾讯文档智能文档的四个工具。
+ *
+ * 只模拟白板用到的那几个，且 `smartcanvas.read` 直接回写入的 Markdown
+ * （构造时用恒等 decode）。MDX ↔ Markdown 的折算由 `tencent-board.test.js` 单独钉。
+ * @returns {{pages: Map<string, {title: string, content: string}>, callTool: Function}} 假客户端。
+ */
+function createFakeMcp() {
+  /** @type {Map<string, {title: string, content: string}>} */
+  const pages = new Map()
+  let seq = 0
+  return {
+    pages,
+    async callTool(name, args = {}) {
+      switch (name) {
+        case 'manage.create_file':
+          return { error: '', file_id: 'file-1', url: 'https://docs.qq.com/aio/TEST' }
+        case 'smartcanvas.get_page_tree':
+          return {
+            error: '',
+            pages: [...pages].map(([id, page]) => ({ id, title: page.title, parent_id: '', depth: 1, child_page_ids: [] })),
+            truncated: false,
+          }
+        case 'smartcanvas.create_page': {
+          const id = `page-${++seq}`
+          pages.set(id, { title: String(args.title), content: '' })
+          return { error: '', page_id: id }
+        }
+        case 'smartcanvas.overwrite_page': {
+          const page = pages.get(args.page_id)
+          if (page === undefined) return { error: `没有页面 ${args.page_id}` }
+          page.content = String(args.content)
+          return { error: '', inserted_block_ids: ['b1'] }
+        }
+        case 'smartcanvas.read': {
+          const page = pages.get(args.page_id)
+          return { error: '', content: page?.content ?? '', next_token: '' }
+        }
+        default:
+          throw new Error(`假 MCP 没有实现工具 ${name}`)
+      }
+    },
+  }
+}
 
 /**
  * 白板后端契约（§8.3）。
@@ -32,6 +80,14 @@ test('后端选择：默认 local，未实现的后端要启动即报错而不�
  */
 const BACKENDS = [
   { name: 'LocalBoard', make: async dir => new LocalBoard({ dir }) },
+  {
+    name: 'TencentDocsBoard',
+    make: async dir => new TencentDocsBoard({
+      mcp: createFakeMcp(),
+      decode: text => text,
+      registryPath: join(dir, 'tencent-board.json'),
+    }),
+  },
 ]
 
 for (const backend of BACKENDS) {

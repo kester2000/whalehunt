@@ -31,3 +31,7 @@ credentials.yaml
 .idea/
 .DS_Store
 Thumbs.db
+
+# 腾讯文档 OAuth token（脚本默认落在 ~/.dsh/whalehunt/，万一被拷进仓库也挡住）
+*oauth*.json
+*oauth*.pending.json

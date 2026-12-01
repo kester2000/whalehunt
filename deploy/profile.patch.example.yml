@@ -64,6 +64,15 @@
     reasonerModel: gpt-6.2-astra
     reasonerEffort: max
     skillsDir: D:/code/whalehunt/skills
+    # 白板后端：默认 local（离线文件）。要用腾讯文档就：
+    #   1) node scripts/tencent-oauth.mjs 完成一次 OAuth；
+    #   2) 把 board 改成 tencent-docs，fileId 填脚本/文档 URL 里的那份智能文档 id。
+    # 官方连接器（@deepseek-ai/dsh-tencent-docs）要 DSH 0.2.3 的 OAuth，本机 0.2.2 装不了。
+    board: local
+    # board: tencent-docs
+    # boardOptions:
+    #   fileId: <智能文档 fileId>
+    #   docTitle: 鲸寻白板
 
 # ④ 子会话可选模型（授权表）：给新会话盖「能用哪些模型」的策略。
 #    仓库 bundle patch 里默认列的是 glm-5.4；如果你没用 glm，就在这里覆盖成实际路由，
