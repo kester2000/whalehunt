@@ -122,6 +122,12 @@ startActivation({ provider, label, request: { prompt, parent, agentOptions, outp
 
 **处理**：`src/host/reasoner.js` 改成 request 包装，`test/reasoner.test.js` 钉住「顶层不许再有 prompt/parent/name」。同时删掉 `childName()`/撞名重试：新规格没有 `name`，子会话在树里显示的是 `label`。
 
+**⚠️ 0.2.2-rc.5 又改回去了**（2026-12-01 实测）：升级到 0.2.2 后，同一个派单报
+`Cannot read properties of undefined (reading 'id')`——因为新实现读 `spec.parent.id`（平铺在顶层），
+只给 `request` 包装时 `spec.parent` 是 undefined。**两个小版本各要一种形状**，所以现在
+`startActivation` 同时收到两份：顶层 `parent/prompt/agentOptions/outputSchema` + `request: {同}`。
+多给的字段两边都会忽略；`test/reasoner.test.js` 同时钉两种形状。
+
 **确认**：重启后派一单，`node scripts/inspect-session.mjs <子会话id>` 能看到 `request/header` 的 provider/model。
 
 ## 14. 删了 `doctor.json` 会让自检红一片

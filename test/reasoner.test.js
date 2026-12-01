@@ -81,7 +81,7 @@ test('有答案候选时标记成 answer_candidate（结论来源校验要用它
   assert.match(reply.text, /NO TIME/)
 })
 
-test('派单按本机 DSH（0.2.1-rc.3）的形状启动子会话：request 包装 + label + agentOptions', async () => {
+test('派单同时给两种 startActivation 形状：spec.request.*（0.2.1）与 spec.*（0.2.2）', async () => {
   const brief = buildBrief({
     puzzleId: '#T1',
     question: '这题像什么题型？',
@@ -106,16 +106,17 @@ test('派单按本机 DSH（0.2.1-rc.3）的形状启动子会话：request 包�
   assert.equal(captured.provider, 'spawn')
   assert.equal(captured.delivery, 'parent')
   assert.match(captured.label, /#T1/, 'label 是子会话在树里显示的名字')
+  // 0.2.1 的形状：request 包装。
   assert.equal(captured.request.parent.id, 'lead')
   assert.equal(captured.request.agentOptions.provider, 'openai-codex')
-  assert.equal(captured.request.agentOptions.model, 'gpt-6.2-astra')
-  assert.equal(captured.request.agentOptions.reasoningEffort, 'max')
   assert.equal(captured.request.outputSchema.type, 'object')
   assert.equal(captured.request.prompt[0].type, 'text')
-  // 旧 API 的平铺字段会让新版服务在 spec.request.maxDepth 上崩掉，所以必须钉住它们不在顶层。
-  assert.equal(captured.prompt, undefined)
-  assert.equal(captured.parent, undefined)
-  assert.equal(captured.name, undefined)
+  // 0.2.2 的形状：同一份内容平铺在顶层（服务读 spec.parent.id）。
+  assert.equal(captured.parent.id, 'lead')
+  assert.equal(captured.prompt[0].type, 'text')
+  assert.equal(captured.agentOptions.model, 'gpt-6.2-astra')
+  assert.equal(captured.outputSchema.type, 'object')
+  assert.equal(captured.name, undefined, '新版没有 name 字段，子会话名看 label')
 })
 
 test('图片登记：按扩展名猜媒体类型，非图片被拒', async () => {

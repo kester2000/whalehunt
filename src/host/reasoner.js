@@ -190,27 +190,29 @@ export function createDshReasoner(ctx, config = {}) {
         )
       }
       const { content, anomalies } = await buildPromptContent(brief)
-      // 本机 DSH 0.2.1-rc.3（dsh-subagent 0.2.1-rc.3）的 `startActivation` 把「派给谁」都收进了 `request`：
-      // `{ provider, label, request: { prompt, parent, agentOptions, outputSchema }, signal, delivery }`。
-      // 旧写法（prompt/parent/agentOptions/outputSchema 平铺 + name）会直接报
-      // `Cannot read properties of undefined (reading 'maxDepth')`，因为服务先读 `spec.request.maxDepth`。
-      // 新版返回 `{ childId, messageId?, result, dispose }`，`result` 仍是 Promise。
-      // `label` 是子会话在树里显示的名字（同题重派允许同名，不再有 DUPLICATE_AGENT_NAME）。
+      // `startActivation` 的规格在 DSH 小版本之间来回变过两次，这里**两种形状同时给**：
+      // - 0.2.1-rc.3 读 `spec.request.{prompt,parent,agentOptions,outputSchema}`，平铺会报
+      //   `Cannot read properties of undefined (reading 'maxDepth')`；
+      // - 0.2.2-rc.5 又读回 `spec.{parent,maxDepth,outputSchema}`，只给 request 会报
+      //   `Cannot read properties of undefined (reading 'id')`（`spec.parent.id`）。
+      // 多给的字段两边都会忽略；`label` 是子会话在树里的显示名。
+      const childRequest = {
+        prompt: content,
+        parent: agent,
+        agentOptions: {
+          provider,
+          model,
+          ...(config.reasonerEffort === undefined ? {} : { reasoningEffort: config.reasonerEffort }),
+        },
+        outputSchema: REPLY_SCHEMA,
+      }
       const started = await subagents.startActivation({
         provider: 'spawn',
         label: `whalehunt ${brief.puzzleId}`,
         delivery: 'parent',
         signal,
-        request: {
-          prompt: content,
-          parent: agent,
-          agentOptions: {
-            provider,
-            model,
-            ...(config.reasonerEffort === undefined ? {} : { reasoningEffort: config.reasonerEffort }),
-          },
-          outputSchema: REPLY_SCHEMA,
-        },
+        ...childRequest,
+        request: childRequest,
       })
       const result = await started.result
       const reply = toDispatchReply(started, result)
