@@ -21,6 +21,25 @@ export const DEFAULT_API_BASE = 'https://api.sgroup.qq.com'
 export const DEFAULT_TOKEN_URL = 'https://bots.qq.com/app/getAppAccessToken'
 
 /**
+ * 把 fetch 的「fetch failed」展开成有信息量的那句话。
+ *
+ * undici 只把底层错误塞在 `cause` 里，直接抛 "fetch failed" 等于没说——
+ * 上一次真踩到的就是 ECONNRESET（安全软件/防火墙把 bots.qq.com 的 TLS 掐了）。
+ * @param {unknown} error 原始错误。
+ * @param {string} what 在做什么。
+ * @returns {Error} 带原因的错误。
+ */
+function describeFetchError(error, what) {
+  const cause = /** @type {any} */ (error)?.cause
+  const code = cause?.code ?? cause?.errno ?? ''
+  const detail = code === '' ? (cause?.message ?? '') : `${code}${cause?.message === undefined ? '' : ` ${cause.message}`}`
+  const hint = code === 'ECONNRESET' || code === 'ETIMEDOUT' || code === 'ENOTFOUND'
+    ? '（网络层问题：检查本机安全软件/防火墙是否拦了这个域名，或换网络）'
+    : ''
+  return new Error(`${what}失败：${detail === '' ? '未知原因' : detail}${hint}`, { cause: error })
+}
+
+/**
  * 机器人网关客户端。
  */
 export class QQClient {
@@ -75,6 +94,8 @@ export class QQClient {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ appId: this.appId, clientSecret: this.appSecret }),
+    }).catch(error => {
+      throw describeFetchError(error, '连 bots.qq.com 换 access_token ')
     })
     if (!response.ok) throw new Error(`换取 access_token 失败：HTTP ${response.status}`)
     const parsed = parseAccessToken(await response.json(), { now: this.now() })
@@ -90,6 +111,8 @@ export class QQClient {
   async gatewayUrl(token) {
     const response = await this.fetch(`${this.apiBase}/gateway`, {
       headers: { authorization: `QQBot ${token}` },
+    }).catch(error => {
+      throw describeFetchError(error, '取网关地址 ')
     })
     if (!response.ok) throw new Error(`取网关地址失败：HTTP ${response.status}`)
     return parseGateway(await response.json()).url

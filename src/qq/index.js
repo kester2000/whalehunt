@@ -87,8 +87,12 @@ export class OutboundThrottle {
  * @returns {void|(() => void)} 清理函数。
  */
 export function apply(ctx, config = {}) {
-  const configured = typeof config.appId === 'string' && config.appId !== ''
-    && typeof config.appSecret === 'string' && config.appSecret !== ''
+  // 凭据优先取配置，其次取环境变量——两者都不进仓库（凭据在 profile 覆盖层或进程环境里）。
+  const appId = typeof config.appId === 'string' && config.appId !== '' ? config.appId : (process.env.QQ_APP_ID ?? '')
+  const appSecret = typeof config.appSecret === 'string' && config.appSecret !== ''
+    ? config.appSecret
+    : (process.env.QQ_APP_SECRET ?? '')
+  const configured = appId !== '' && appSecret !== ''
   const throttle = new OutboundThrottle()
   getState().configured = configured
   getState().throttle = throttle
@@ -112,8 +116,8 @@ export function apply(ctx, config = {}) {
   }
 
   const client = new QQClient({
-    appId: config.appId,
-    appSecret: config.appSecret,
+    appId,
+    appSecret,
     logger: ctx.logger,
     onDispatch: async payload => {
       const parsed = parseGroupAtMessage(payload)

@@ -50,7 +50,9 @@
     - id: whalehunt-qq
       name: '@whalehunt/whalehunt/qq'
       config:
-        # 没有填 appId/appSecret 时插件保持待命，不会去连 QQ。
+        # 凭据**不进仓库**（docs/secrets.md）：这里留空，改在
+        # %USERPROFILE%\.dsh\profiles\<profile>\cordis.patch.yml 里用同 id 覆盖本行 config，
+        # 或者给 DSH 进程设 QQ_APP_ID / QQ_APP_SECRET 环境变量。
         appId: ''
         appSecret: ''
     - id: preset-whalehunt
