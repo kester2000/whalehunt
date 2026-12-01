@@ -10,8 +10,8 @@ import { WhaleError } from '../src/core/errors.js'
 import { addIdea, createIdeaBook } from '../src/core/ideas.js'
 import { appendAnswer, createLedger } from '../src/core/ledger.js'
 import {
-  CONCLUSION_TABLE_HEADER, appendConclusionRow, assertSkeleton, renderIdeaPage, renderLedgerPage, renderProposal,
-  renderPuzzlePage, sectionPolicy, validateSkeleton,
+  CONCLUSION_TABLE_HEADER, appendConclusionRow, assertSkeleton, parseConclusionRows, renderIdeaPage, renderLedgerPage,
+  renderProposal, renderPuzzlePage, sectionPolicy, validateSkeleton,
 } from '../src/core/template.js'
 
 const AT = '2026-12-01T13:10:00+08:00'
@@ -31,6 +31,10 @@ test('结论候选表：追加一行，不追加整张表（表头只有一份�
   const withStamp = appendConclusionRow(`${twice}\n\n> 审批：人 / 时间`, '| 第三次 | 见草稿 v5 | 审批 ap-3 | 已确认（人） |')
   assert.match(withStamp, /> 审批：人 \/ 时间/)
   assert.equal((withStamp.match(/\|\s*答案\s*\|/g) ?? []).length, 1)
+
+  // R18 的输入侧：追加进去的行要能被原样解析回来
+  const rows = parseConclusionRows(withStamp)
+  assert.deepEqual(rows.map(row => row.raw), ['没时间', '第二次', '第三次'])
 })
 
 test('题页模板：渲染出的骨架自校验通过', () => {

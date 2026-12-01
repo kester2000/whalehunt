@@ -4,6 +4,8 @@
  * 配置（都是可选的）：
  * - `dataDir`：状态与白板落盘目录，默认 `$DSH_HOME/whalehunt`；也可用环境变量 `WHALEHUNT_DATA_DIR`。
  * - `reasonerProvider` / `reasonerModel` / `reasonerEffort`：推理子会话的路由（U11 接上后填）。
+ * - `policy`：阈值与上限（U6）——`confidenceThreshold`（默认 0.7）、`stuckRounds`（8）、
+ *   `maxDispatchesPerPuzzle`（12）、`approvalTimeoutMs`（30 分钟）。不配就用默认值。
  * - `board`：`local`（默认）。腾讯文档后端在 P1 接入，接口是同名的。
  *
  * 注意这里**不能**声明 `inject: ['subagents']`：Host 行是 loader 根上下文的插件，而
@@ -35,6 +37,8 @@ export async function apply(ctx, config = {}) {
     dir,
     board: new LocalBoard({ dir }),
     reasoner: createDshReasoner(ctx, config),
+    // 阈值与上限走配置（U6 要拿真实比赛的数据回来校准，硬编码就只能改代码）。
+    policy: config.policy ?? {},
   }))
   const dispose = exposeOnContext(ctx, 'whalehunt', await service)
   ctx.logger?.info?.(`whalehunt: 状态目录 ${dir}`)

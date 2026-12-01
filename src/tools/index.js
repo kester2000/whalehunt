@@ -8,6 +8,7 @@
  */
 import { CODES, WhaleError } from '../core/errors.js'
 import { normalizePuzzleId } from '../core/puzzle-id.js'
+import { parseConclusionRows } from '../core/template.js'
 import { peekSingleton } from '../shared/registry.js'
 import { defineTool, textBlock } from './dsl.js'
 
@@ -518,6 +519,54 @@ const attachImageTool = defineTool({
   },
 })
 
+/** 一致性校验工具（R18）。 */
+const checkConsistencyTool = defineTool({
+  name: 'whalehunt_check_consistency',
+  description: '核对主区「结论候选」与答案册是否一致（R18）。有人绕过审批直接改页面时，这里会把漂移揪出来。',
+  parameters: {
+    puzzleId: { type: 'string', description: '只查一道题；不给就查全部已建档的题。' },
+  },
+  output: { schema: { type: 'string' }, render: (_args, value) => textBlock(value) },
+  async execute(args) {
+    const svc = await service()
+    const state = svc.state
+    /** @type {Array<Record<string, any>>} */
+    let bindings
+    if (args.puzzleId === undefined) {
+      bindings = Object.values(state.bindings)
+    } else {
+      const id = normalizePuzzleId(args.puzzleId)
+      const binding = state.bindings[id]
+      if (binding === undefined) throw new WhaleError(CODES.INVALID_DRAFT, `${id} 还没建档。`)
+      bindings = [binding]
+    }
+    /** @type {Array<{puzzleId: string, raw: string}>} */
+    const mainArea = []
+    const skipped = []
+    for (const binding of bindings) {
+      const read = await svc.board.readPuzzleSection({ puzzleId: binding.puzzleId, section: '结论候选', kind: binding.kind })
+      const rows = parseConclusionRows(read.content)
+      if (rows.length === 0) skipped.push(binding.puzzleId)
+      for (const row of rows) mainArea.push({ puzzleId: binding.puzzleId, raw: row.raw })
+    }
+    const diffs = await svc.consistency(mainArea)
+    if (diffs.length === 0) {
+      const tail = skipped.length === 0 ? '' : `（${skipped.join('、')} 还没有结论行，跳过）`
+      return `一致：${mainArea.length} 条主区结论与答案册逐条对上${tail}。`
+    }
+    const label = {
+      mismatch: '说法不一致',
+      'missing-in-ledger': '主区有、答案册没有',
+      'missing-in-main': '答案册有、主区没有',
+    }
+    return [
+      `发现 ${diffs.length} 处漂移：`,
+      ...diffs.map(diff => `- ${diff.puzzleId}：${label[diff.kind] ?? diff.kind}（主区 ${diff.main ?? '—'} / 答案册 ${diff.ledger ?? '—'}）`),
+      '下一步：主区有而答案册没有，说明有人绕过审批改了主区；答案册有而主区没有，说明回填没落到页上。两种都别自己改，先问人。',
+    ].join('\n')
+  },
+})
+
 /** 全部工具，供 apply 统一注册。 */
 export const TOOLS = Object.freeze([
   statusTool,
@@ -533,6 +582,7 @@ export const TOOLS = Object.freeze([
   noteIdeaTool,
   browseTool,
   attachImageTool,
+  checkConsistencyTool,
   corpusQueryTool,
   corpusCatalogTool,
 ])

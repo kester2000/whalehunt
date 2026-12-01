@@ -255,6 +255,34 @@ function emptySectionHint(section) {
 }
 
 /**
+ * 从「结论候选」节正文里解析出主区读到的结论行（R18 一致性校验的输入）。
+ *
+ * 只认数据行：跳过表头、分隔行、空行与占位 `—`。返回的是**人看得懂的原文**，
+ * 不做规范化——规范化由 `checkConsistency` 自己做，免得两处规则漂移。
+ * @param {string|null} markdown 「结论候选」节正文。
+ * @returns {Array<{raw: string, cells: string[]}>} 数据行。
+ */
+export function parseConclusionRows(markdown) {
+  const rows = []
+  for (const line of String(markdown ?? '').split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('|')) continue
+    if (/^\|\s*答案\s*\|/.test(trimmed)) continue
+    if (/^\|[\s:|-]+\|$/.test(trimmed)) continue
+    const cells = trimmed
+      .replace(/^\|/, '')
+      .replace(/\|$/, '')
+      .split('|')
+      .map(cell => cell.trim())
+    if (cells.length === 0) continue
+    const raw = cells[0]
+    if (raw === '' || raw === '—') continue
+    rows.push({ raw, cells })
+  }
+  return rows
+}
+
+/**
  * 渲染答案册整页（§8.5）。空缺必须显式留行——meta 时"缺哪几题"和"答案是啥"一样重要。
  * @param {{
  *   ledger: ReturnType<typeof import('./ledger.js').createLedger>,
