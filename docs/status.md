@@ -398,11 +398,29 @@ Cordis 在未声明 inject 时，**读 `ctx.attachments` 会抛错**，不是返
 **修复**：`src/qq/protocol.js` 两种事件都接；`GROUP_MESSAGE_CREATE` 只处理 `is_you` 的消息（否则群里每句话都接话），
 正文统一剥 `<@…>` 标记。`test/qq.test.js` 钉住三种情况（@ 消息、非 @ 消息、@ 标记剥离）。
 
-**要生效还得重启一次 DSH**（协议模块在启动时加载）。重启后群里 @ 一次，应收到机器人回执。
+之后在真群里实测通了：机器人回执、`seen` 记到两条事件、`qq-runtime.json` 有 `lastEventType/lastReplyAt`。
+
+### 5.18 QQ 接入主循环（2026-12-01 23:3x）
+
+此前 QQ 通道只做"回执"：收到消息 → `handleInbound` 路由 → 回一句声明，**没有任何 agent 去解题**。
+这次把主循环接上：
+
+| 环节 | 做法 |
+|---|---|
+| 会话 | 用 `ctx.sessionController.createSession({ agentPreset: 'whalehunt', cwd })` 建一个**持久**会话，id 存 `qq-session.json`，重启后 `claim` 恢复 |
+| 入站 | 非审批消息 → `agent.followup(content)`，正文带出处（`（QQ 群消息，来自 X）`），附图以 `{type:'image', attachment}` 原图块一起送进去 |
+| 出站 | 订阅 agent 的 `session/event`，在 `turn/end` 把本回合最终文本发回群（走通道的主动消息，带节流） |
+| 审批 | 群里回「过/驳回」仍由 `handleInbound` 直接落账，不叫醒 agent |
+| 兜底 | `sessionController` 不可用 / 建会话失败 → 退回"只回声明"，原因写进 `qq-runtime.json.agentError` |
+
+`qq-runtime.json` 新增 `agentReady / agentSessionId / lastWakeAt / lastAgentTurnAt / agentError`，
+排查时一眼能看出"主循环起没起来、消息有没有喂进去、回合有没有跑完"。
+
+**要生效还得重启一次 DSH**（`sessionController` 的反射读取、agent 会话创建都在启动后生效）。
 
 ## 6. 下一步建议顺序
 
-1. **重启让 QQ 协议修复生效**：然后群里 @ 鲸寻 发一句话，确认它回执；再发一张图，确认入站图片落盘并登记成 `附件:`。
+1. **重启让 QQ 主循环生效**：然后群里 @ 鲸寻 发一道题（文字或图），它应当建档 → 写表格 → 派单 → 在群里提审。
 2. **派单已闭环**（`#T0` 实测）。继续的话有两种走法：
    - 走一遍完整审批闭环：`submit_conclusion` → `propose_conclusion` → 人回「过」→ 答案册写进表格（会给 `#T0` 留一条测试答案）；
    - 直接开始第一道真题：你发题（图/链接/文字），我用 `whalehunt_new_puzzle` 建档 → 派单。
