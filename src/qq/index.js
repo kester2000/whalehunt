@@ -1,15 +1,13 @@
 /**
- * QQ 通道插件（§4.1）——**当前是可运行的骨架，不是完成品**。
+ * QQ 通道插件（§4.1）——已在真群上验证过网关注册与事件形状（2026-12-01）。
  *
- * 已经落地的是"不依赖网络也正确"的那部分：
+ * 负责：
  * - 配置缺 appId/appSecret 时**保持待命**，绝不去连；
+ * - WebSocket 握手与 intents 订阅（`GROUP_AT_MESSAGE_CREATE` 与 `GROUP_MESSAGE_CREATE` 都接，
+ *   后者只在 `mentions[].is_you` 时处理）；
+ * - 入站图片"收到即落盘"并登记成原图附件；
  * - 出站节流器（被动回复 5 次 / 60 分钟窗口，超限转主动消息）；
- * - 归一化 + 去重 + 审批应答的接线口。
- *
- * 还没落地的（P0 第一件要验的事，见 docs/status.md）：
- * - 真实 WebSocket 握手与 intents 订阅；
- * - 入站图片"收到即落盘"（需要 `ctx.attachments.saveImage` 的真实签名验证）；
- * - 被动回复窗口的真实计数（平台口径可能和我读到的文档不一致）。
+ * - 运行期状态写到 `<数据目录>/qq-runtime.json`：通道是静默失败的，出问题时先看它。
  *
  * 这里刻意**不写假实现**：宁可让群消息收不到，也不要让主循环以为通道通了。
  * @module @whalehunt/whalehunt/qq
@@ -21,11 +19,19 @@ import { join } from 'node:path'
 
 import { normalizeInbound } from '../core/events.js'
 import { attachmentRegistry } from '../host/reasoner.js'
+import { defaultDataDir } from '../host/state.js'
 import { peekSingleton } from '../shared/registry.js'
 import { QQClient } from './client.js'
 import { parseGroupAtMessage } from './protocol.js'
 
 export const name = 'whalehunt-qq'
+
+/**
+ * 必须声明 inject 才能读 `ctx.whalehunt`：Cordis 里读未声明的服务会**抛错**，
+ * 不是返回 undefined（troubleshooting #1 同一个坑）。声明后还会等 Host 服务就绪再激活，
+ * 顺带避免"Host 的 async apply 还没跑完、QQ 先读不到服务"的竞态。
+ */
+export const inject = ['whalehunt']
 
 /** 平台硬约束（§4.1 第 1 条）：被动回复 60 分钟内最多 5 次；主动消息群内 20 qpm。 */
 export const LIMITS = Object.freeze({
@@ -96,16 +102,48 @@ export function apply(ctx, config = {}) {
   const throttle = new OutboundThrottle()
   getState().configured = configured
   getState().throttle = throttle
+
+  /**
+   * 运行期状态：写进 `<数据目录>/qq-runtime.json`。
+   *
+   * 为什么要落盘：通道是**静默失败**的（没连上就不吭声），出问题时人只能干猜。
+   * 这份文件把"插件加载了没有 / 服务拿到没有 / 网关连上没有 / 最近一次事件"写清楚，
+   * 排查时先看它，不用重启加日志。
+   */
+  const statusPath = join(process.env.WHALEHUNT_DATA_DIR ?? defaultDataDir(), 'qq-runtime.json')
+  const runtime = {
+    at: null,
+    configured,
+    serviceReady: false,
+    clientState: 'idle',
+    sessionId: null,
+    lastError: null,
+    lastEventAt: null,
+    lastEventType: null,
+    lastReplyAt: null,
+  }
+  const flushStatus = () => {
+    runtime.at = new Date().toISOString()
+    const text = `${JSON.stringify(runtime, null, 2)}\n`
+    // 状态文件是诊断用的，写失败不能影响通道本身。
+    return writeFile(statusPath, text, 'utf8').catch(() => undefined)
+  }
+
   if (!configured) {
     ctx.logger?.info?.('whalehunt-qq: 没有配置 appId/appSecret，通道待命（不会去连 QQ）。用 `node scripts/p0/qq-token.mjs` 验凭据。')
+    void flushStatus()
     return
   }
 
   const service = ctx.whalehunt ?? peekSingleton('whalehunt')
   if (service === undefined) {
+    runtime.lastError = '编排层服务还没就绪（ctx.whalehunt 为空）'
     ctx.logger?.warn?.('whalehunt-qq: 编排层还没就绪（拿不到 whalehunt 服务），通道待命。')
+    void flushStatus()
     return
   }
+  runtime.serviceReady = true
+  void flushStatus()
 
   /** 每个 msg_id 已用过的被动回复序号：同一个 msg_id + msg_seq 重复发会被平台判重。 */
   const sequences = new Map()
@@ -120,6 +158,9 @@ export function apply(ctx, config = {}) {
     appSecret,
     logger: ctx.logger,
     onDispatch: async payload => {
+      runtime.lastEventAt = new Date().toISOString()
+      runtime.lastEventType = String(payload?.t ?? '')
+      void flushStatus()
       const parsed = parseGroupAtMessage(payload)
       if (parsed === null) return
       // 记下最近活跃的群：编排层的出站消息（审批/回填通知）要发到这里。
@@ -138,12 +179,18 @@ export function apply(ctx, config = {}) {
       const reply = composeReply(result)
       if (reply === '') return
       const decision = throttle.pick({ msgId: parsed.msgId })
-      await client.sendGroupMessage({
-        groupOpenid: parsed.groupOpenid,
-        content: reply,
-        msgId: decision.mode === 'passive' ? parsed.msgId : null,
-        ...(decision.mode === 'passive' ? { msgSeq: nextSeq(parsed.msgId) } : {}),
-      })
+      try {
+        await client.sendGroupMessage({
+          groupOpenid: parsed.groupOpenid,
+          content: reply,
+          msgId: decision.mode === 'passive' ? parsed.msgId : null,
+          ...(decision.mode === 'passive' ? { msgSeq: nextSeq(parsed.msgId) } : {}),
+        })
+        runtime.lastReplyAt = new Date().toISOString()
+      } catch (error) {
+        runtime.lastError = `回复失败：${error instanceof Error ? error.message : String(error)}`
+      }
+      void flushStatus()
     },
   })
 
@@ -160,8 +207,15 @@ export function apply(ctx, config = {}) {
   }
   service.useChannel?.(qqChannel)
 
-  client.start().catch(error => {
-    ctx.logger?.warn?.(`whalehunt-qq: 连接失败（通道保持待命，不会假装已连）：${error instanceof Error ? error.message : String(error)}`)
+  client.start().then(() => {
+    runtime.clientState = client.state
+    runtime.sessionId = typeof client.session?.id === 'string' ? client.session.id.slice(0, 8) : null
+    void flushStatus()
+  }).catch(error => {
+    runtime.lastError = error instanceof Error ? error.message : String(error)
+    runtime.clientState = client.state
+    void flushStatus()
+    ctx.logger?.warn?.(`whalehunt-qq: 连接失败（通道保持待命，不会假装已连）：${runtime.lastError}`)
   })
   getState().client = client
 

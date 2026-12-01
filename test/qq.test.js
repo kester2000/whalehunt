@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { QQClient } from '../src/qq/client.js'
+import * as qqPlugin from '../src/qq/index.js'
 import { composeReply } from '../src/qq/index.js'
 import {
   GROUP_AT_MESSAGE_CREATE,
@@ -16,13 +17,17 @@ import {
   parseGroupAtMessage,
 } from '../src/qq/protocol.js'
 
+test('插件入口必须 inject whalehunt：Cordis 读未声明的服务会抛错，插件会整行加载失败', () => {
+  assert.ok(Array.isArray(qqPlugin.inject), 'inject 必须是数组')
+  assert.ok(qqPlugin.inject.includes('whalehunt'), '不 inject 就读不到 ctx.whalehunt')
+})
+
 test('协议：Identify 带 QQBot 前缀与群事件 intents', () => {
   const payload = buildIdentify({ accessToken: 'tok' })
   assert.equal(payload.op, OP.IDENTIFY)
   assert.equal(payload.d.token, 'QQBot tok')
   assert.equal(payload.d.intents, GROUP_INTENTS)
-  assert.equal(GROUP_INTENTS, 1 << 25)
-})
+  assert.equal(GROUP_INTENTS, 1 << 25)})
 
 test('协议：首帧心跳必须是 null，不是 0', () => {
   assert.deepEqual(buildHeartbeat(null), { op: OP.HEARTBEAT, d: null })
