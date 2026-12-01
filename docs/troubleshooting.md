@@ -153,3 +153,25 @@ startActivation({ provider, label, request: { prompt, parent, agentOptions, outp
 **确认**：重启后再建档，腾讯文档「鲸寻白板」里出现 `#T1` 页；写一节后 `get_content`/页面里能看到原文。
 
 **注意**：token 是本人账号的一年期授权，别提交、别外发；换账号重跑一次脚本即可（会复用已注册的 client）。
+
+## 16. 腾讯文档分页读取会重复 frontmatter，写回去会多出 `## title: '#T1'`
+
+**现象**：白板页面上莫名多出一个节 `## title: '#T0'`，位置在 `草稿区` 和 `结论候选` 之间；再写几次也不会消失。
+
+**根因**：`smartcanvas.read` 是分页的（`size` 最多 20 个块），**每一块的开头都会重复一遍页面 frontmatter**：
+
+```
+--- 
+title: '#T0'
+---
+```
+
+原来只在整串开头剥一次 frontmatter，第二块的前缀就被当成正文。`title: '#T0'` 下一行又正好是 `---`，
+Markdown 把它当 setext 标题，于是成了 `## title: '#T0'`，再经"读—改—写"固化成页面内容。
+
+**处理**：`readPageMdx` 对**每一块**都调 `stripFrontmatter`；`mdxToMarkdown` 也走同一个函数。
+`test/tencent-board.test.js` 用两段都带 frontmatter 的假数据钉住。
+
+**确认**：页面 `## ` 标题数等于模板节数（puzzle 8 个、meta 8 个），且没有 `title:` 开头的节。
+
+**修复已存在的脏页**：从本地 `board/pT0.md` 这类干净底稿重建，再用 `board.write` 覆写一次即可。

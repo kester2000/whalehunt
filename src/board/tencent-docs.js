@@ -107,19 +107,30 @@ export function parseMdx(text) {
 }
 
 /**
+ * 还原 JSX 文本里的实体与反斜杠转义（腾讯文档会把 `[`、`#` 等转成 `\[`、`\#`）。
+ * 注意：**每一处裸文本都要过这个函数**——列表项、块间散落文本也走它，
+ * 否则写回再读会越攒越多反斜杠。
+ * @param {string} text 原文。
+ * @returns {string} 还原后的文本。
+ */
+function unescapeInline(text) {
+  return String(text)
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, '$1')
+}
+
+/**
  * 取文本内容并还原 JSX 转义。
  * @param {Array<Record<string, any>>} nodes 节点。
  * @returns {string} 纯文本（保留行内 Markdown）。
  */
 function inlineText(nodes) {
-  return nodes.map(node => {
+  return unescapeInline(nodes.map(node => {
     if (node.type === 'text') return node.text
     return inlineText(node.children ?? [])
-  }).join('')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&')
-    .replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, '$1')
+  }).join(''))
 }
 
 /**
@@ -158,7 +169,7 @@ function renderTable(children) {
 function renderList(children, bullet) {
   const items = []
   const pushText = text => {
-    for (const line of text.split(/\r?\n/)) {
+    for (const line of unescapeInline(text).split(/\r?\n/)) {
       const trimmed = line.trim()
       if (trimmed !== '') items.push(`${bullet} ${trimmed}`)
     }
@@ -186,7 +197,7 @@ function renderBlocks(children) {
   const blocks = []
   let pendingText = ''
   const flushText = () => {
-    const trimmed = pendingText.trim()
+    const trimmed = unescapeInline(pendingText).trim()
     if (trimmed !== '') blocks.push(trimmed)
     pendingText = ''
   }
@@ -261,12 +272,25 @@ function renderBlocks(children) {
 }
 
 /**
+ * 去掉页面头部的 frontmatter（`---\ntitle: …\n---`）。
+ *
+ * 注意：分页时**每一块都会重复一次 frontmatter**（实测 chunk 2 也带），
+ * 所以每块都要单独剥；只剥整串开头会让第二块的前缀被当成正文写回去，
+ * `title: …` 下一行是 `---` 时会被 Markdown 解析成 setext 二级标题（踩过）。
+ * @param {string} text MDX 正文。
+ * @returns {string} 去掉 frontmatter 的正文。
+ */
+export function stripFrontmatter(text) {
+  return String(text ?? '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')
+}
+
+/**
  * 把腾讯文档读回的 MDX 折成模板用的 Markdown。
  * @param {string} mdx MDX 正文。
  * @returns {string} Markdown。
  */
 export function mdxToMarkdown(mdx) {
-  const text = String(mdx ?? '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')
+  const text = stripFrontmatter(mdx)
   const root = parseMdx(text)
   const blocks = renderBlocks(root.children)
   return `${blocks.join('\n\n').trim()}\n`
@@ -428,7 +452,8 @@ export class TencentDocsBoard {
         size: 20,
         ...(nextToken === '' ? {} : { next_token: nextToken }),
       })
-      if (typeof page?.content === 'string') parts.push(page.content)
+      // 每块都带一遍 frontmatter，必须逐块剥（见 stripFrontmatter 的说明）。
+      if (typeof page?.content === 'string') parts.push(stripFrontmatter(page.content))
       const next = page?.next_token
       if (typeof next !== 'string' || next === '') break
       nextToken = next

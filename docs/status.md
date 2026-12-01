@@ -324,11 +324,17 @@ Cordis 在未声明 inject 时，**读 `ctx.attachments` 会抛错**，不是返
 
 **还没做的**：这份自建后端要**再重启一次 DSH** 才生效（Host 插件启动时才读 `board` 配置）；重启后 `whalehunt_new_puzzle` / 写节 / 答案册都会直接落到腾讯文档。
 
-**当前数字**：`node --test` **117 项全绿**（新增白板契约 ×5 + MDX 折算 ×3）；工具面 18 个；`doctor-env` 18/20（QQ、Chrome 可选）。
+**重启后实测（22:51 进程）**：
+
+- `whalehunt_note_idea` → 本地 `board/ideas.md` mtime 停在 22:11，腾讯文档「随笔」页出现新条目——**写入确实走了腾讯文档**；
+- `whalehunt_write_section`（#T0 死路）→ 读—改—写全在腾讯文档上完成，页面上 8 个节齐全，结论候选/假设与验证两张表头都在；
+- 顺带抓到并修掉一个真 bug：分页读取每块都重复 frontmatter，只剥整串开头会让第二块的 `title: …` 被写成 `## title: '#T0'`；`ReadPageMdx` 改逐块剥，脏页用本地底稿重建（详见 troubleshooting §16）。
+
+**当前数字**：`node --test` **120 项全绿**（白板契约 ×5 + MDX/分页/表格折算 ×5）；工具面 18 个；`doctor-env` 18/20（QQ、Chrome 可选）。
 
 ## 6. 下一步建议顺序
 
-1. **重启一次让白板切到腾讯文档**：验证新题建档 → 题页出现在「鲸寻白板」文档里 → 写一节 → 读回；之后所有白板写入都走腾讯文档。
+1. **白板已切到腾讯文档**（重启后生效，已验证）。下一道真题直接用 `whalehunt_new_puzzle` 建档，页会出现在「鲸寻白板」里。
 2. **等订阅后端恢复后重派 `#T0`**：请求层已验，只差模型回话；要立刻跑通可临时换 `deepseek-account/deepseek-flash`（再重启一次）。
 3. **QQ 凭据 + 真实握手**：填 `appId/appSecret` → 验 token → 群里 @ 一次，确认入站图片落盘并登记成 `附件:`。
 4. **浏览器**（U2）：带调试端口重启 Chrome，用 `whalehunt_browse` 抓一道真题。
