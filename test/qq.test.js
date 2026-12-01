@@ -3,7 +3,7 @@ import test from 'node:test'
 
 import { QQClient } from '../src/qq/client.js'
 import * as qqPlugin from '../src/qq/index.js'
-import { composeReply } from '../src/qq/index.js'
+import { composeReply, extractAssistantText, formatGroupMessage } from '../src/qq/index.js'
 import {
   GROUP_AT_MESSAGE_CREATE,
   GROUP_INTENTS,
@@ -20,6 +20,20 @@ import {
 test('插件入口必须 inject whalehunt：Cordis 读未声明的服务会抛错，插件会整行加载失败', () => {
   assert.ok(Array.isArray(qqPlugin.inject), 'inject 必须是数组')
   assert.ok(qqPlugin.inject.includes('whalehunt'), '不 inject 就读不到 ctx.whalehunt')
+})
+
+test('群消息转给主循环：带出处；没有文字时说明图在附件里', () => {
+  const text = formatGroupMessage({ senderName: '容', text: '这题怎么解' }, [])
+  assert.match(text, /来自 容/)
+  assert.match(text, /这题怎么解/)
+  const imageOnly = formatGroupMessage({ senderName: '', text: '' }, [{}, {}])
+  assert.match(imageOnly, /图在附件里/)
+  assert.match(imageOnly, /附图 2 张/)
+})
+
+test('主循环回复提取：只取 text 块，忽略 reasoning', () => {
+  assert.equal(extractAssistantText({ content: [{ type: 'text', text: 'a' }, { type: 'reasoning', text: 'r' }, { type: 'text', text: 'b' }] }), 'a\nb')
+  assert.equal(extractAssistantText(undefined), '')
 })
 
 test('协议：Identify 带 QQBot 前缀与群事件 intents', () => {

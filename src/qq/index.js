@@ -14,7 +14,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { normalizeInbound } from '../core/events.js'
@@ -89,7 +89,7 @@ export class OutboundThrottle {
  * 没凭据时只登记状态、不产生任何网络行为；有凭据时连网关、落盘入站图片、
  * 把消息交给编排层，并把编排层的出站消息（审批、回填通知）发回最近活跃的群。
  * @param {any} ctx 插件上下文。
- * @param {{appId?: string, appSecret?: string, sandbox?: boolean, approvalAnswerer?: boolean}} config 行配置。
+ * @param {{appId?: string, appSecret?: string, sandbox?: boolean, approvalAnswerer?: boolean, workspace?: string, agentPreset?: string}} config 行配置。
  * @returns {void|(() => void)} 清理函数。
  */
 export function apply(ctx, config = {}) {
@@ -121,6 +121,11 @@ export function apply(ctx, config = {}) {
     lastEventAt: null,
     lastEventType: null,
     lastReplyAt: null,
+    agentReady: false,
+    agentSessionId: null,
+    lastAgentTurnAt: null,
+    lastWakeAt: null,
+    agentError: null,
   }
   const flushStatus = () => {
     runtime.at = new Date().toISOString()
@@ -153,6 +158,26 @@ export function apply(ctx, config = {}) {
     return used + 1
   }
 
+  /** 把一条回复发回群里（节流 + 记录状态）。 */
+  const sendReply = async (parsed, reply) => {
+    const decision = throttle.pick({ msgId: parsed.msgId })
+    try {
+      await client.sendGroupMessage({
+        groupOpenid: parsed.groupOpenid,
+        content: reply,
+        msgId: decision.mode === 'passive' ? parsed.msgId : null,
+        ...(decision.mode === 'passive' ? { msgSeq: nextSeq(parsed.msgId) } : {}),
+      })
+      runtime.lastReplyAt = new Date().toISOString()
+    } catch (error) {
+      runtime.lastError = `回复失败：${error instanceof Error ? error.message : String(error)}`
+    }
+    void flushStatus()
+  }
+
+  /** 主循环 agent；没起来时退回"通道 + 声明"模式（通道本身仍然可用）。 */
+  let agentBridge = null
+
   const client = new QQClient({
     appId,
     appSecret,
@@ -176,21 +201,32 @@ export function apply(ctx, config = {}) {
       const event = normalizeInbound({ ...parsed, attachments })
       const result = await service.handleInbound(event)
       if (result.ignored === true) return
-      const reply = composeReply(result)
-      if (reply === '') return
-      const decision = throttle.pick({ msgId: parsed.msgId })
-      try {
-        await client.sendGroupMessage({
-          groupOpenid: parsed.groupOpenid,
-          content: reply,
-          msgId: decision.mode === 'passive' ? parsed.msgId : null,
-          ...(decision.mode === 'passive' ? { msgSeq: nextSeq(parsed.msgId) } : {}),
-        })
-        runtime.lastReplyAt = new Date().toISOString()
-      } catch (error) {
-        runtime.lastError = `回复失败：${error instanceof Error ? error.message : String(error)}`
+      // 审批答复由编排层直接落账，不需要叫醒主循环。
+      if (result.approval !== null && result.approval !== undefined) {
+        const reply = composeReply(result)
+        if (reply !== '') await sendReply(parsed, reply)
+        return
       }
-      void flushStatus()
+      // 其余消息交给主循环 agent（鲸寻 preset）：它会建档/写表格/派单/回填提案。
+      if (agentBridge !== null) {
+        const content = [{ type: 'text', text: formatGroupMessage(parsed, attachments) }]
+        for (const image of attachments) {
+          const ref = attachmentRegistry().get(`qq-${image.sha256.slice(0, 12)}`)
+          if (ref !== undefined) content.push({ type: 'image', attachment: ref })
+        }
+        try {
+          await agentBridge.agent.followup({ content, source: { kind: 'user' } })
+          runtime.lastWakeAt = new Date().toISOString()
+        } catch (error) {
+          runtime.agentError = `唤醒主循环失败：${error instanceof Error ? error.message : String(error)}`
+          const reply = composeReply(result)
+          if (reply !== '') await sendReply(parsed, reply)
+        }
+        void flushStatus()
+        return
+      }
+      const reply = composeReply(result)
+      if (reply !== '') await sendReply(parsed, reply)
     },
   })
 
@@ -206,6 +242,19 @@ export function apply(ctx, config = {}) {
     },
   }
   service.useChannel?.(qqChannel)
+
+  // 主循环：把一个真正的 agent（鲸寻 preset）挂在 QQ 通道后面。
+  // 起不来不阻塞通道——退回"只回声明"，并在 qq-runtime.json 里写 agentError。
+  void setupAgentBridge({
+    ctx,
+    config,
+    runtime,
+    flushStatus,
+    send: text => qqChannel.send(text),
+  }).then(bridge => {
+    agentBridge = bridge
+    void flushStatus()
+  })
 
   client.start().then(() => {
     runtime.clientState = client.state
@@ -273,6 +322,113 @@ export function composeReply(result) {
   }
   const declaration = typeof result?.declaration === 'string' ? result.declaration : ''
   return declaration
+}
+
+/**
+ * 把入站群消息压成主循环 agent 能读的一段话。
+ * @param {Record<string, any>} parsed 入站原料。
+ * @param {Array<Record<string, any>>} [attachments] 落盘后的附件。
+ * @returns {string} 有出处的消息正文。
+ */
+export function formatGroupMessage(parsed, attachments = []) {
+  const who = typeof parsed?.senderName === 'string' && parsed.senderName !== '' ? parsed.senderName : '群友'
+  const body = typeof parsed?.text === 'string' && parsed.text !== '' ? parsed.text : '（没有文字，图在附件里）'
+  const imageNote = attachments.length === 0 ? '' : `\n（附图 ${attachments.length} 张，原图已登记成附件）`
+  return `（QQ 群消息，来自 ${who}）\n${body}${imageNote}`
+}
+
+/**
+ * 从 `assistant/message` 里取文本块。
+ * @param {Record<string, any>} message assistant 消息。
+ * @returns {string} 文本。
+ */
+export function extractAssistantText(message) {
+  const content = Array.isArray(message?.content) ? message.content : []
+  return content
+    .filter(block => block?.type === 'text')
+    .map(block => String(block.text ?? ''))
+    .join('\n')
+    .trim()
+}
+
+/**
+ * 把 QQ 群消息接进一个真正的「主循环」agent（鲸寻 preset）。
+ *
+ * 为什么需要它：QQ 插件本身只做通道（收消息、落图、发回执），而"解题"必须由
+ * 一个带工具面的 agent 干。DSH 的 `sessionController` 能按 preset 创建/复用会话，
+ * 于是这里建一个持久的「QQ 主循环会话」，每条群消息用 `followup` 喂进去；
+ * agent 的最终回复在 `turn/end` 时发回群。
+ *
+ * 起不来不阻塞通道：返回 null，调用方退回"只回声明"的模式，原因写进 `qq-runtime.json`。
+ * @param {{
+ *   ctx: any,
+ *   config?: Record<string, any>,
+ *   runtime: Record<string, any>,
+ *   flushStatus: () => Promise<void>|void,
+ *   send: (text: string) => Promise<any>,
+ * }} input 依赖。
+ * @returns {Promise<{agent: any}|null>} 桥接对象；失败返回 null。
+ */
+export async function setupAgentBridge(input) {
+  const { ctx, config = {}, runtime, flushStatus, send } = input
+  const controller = (() => {
+    try {
+      return ctx.reflect?.get?.('sessionController', false)
+    } catch {
+      return undefined
+    }
+  })()
+  if (controller === undefined || typeof controller.createSession !== 'function') {
+    runtime.agentError = '没有 sessionController 服务：QQ 只做通道，不唤醒主循环'
+    await flushStatus()
+    return null
+  }
+  const dataDir = process.env.WHALEHUNT_DATA_DIR ?? defaultDataDir()
+  const sessionFile = join(dataDir, 'qq-session.json')
+  let saved = null
+  try {
+    saved = JSON.parse(await readFile(sessionFile, 'utf8'))
+  } catch {
+    // 第一次：没有历史会话。
+  }
+  try {
+    const created = await controller.createSession({
+      ...(typeof saved?.sessionId === 'string' ? { sessionId: saved.sessionId } : {}),
+      cwd: typeof config.workspace === 'string' && config.workspace !== '' ? config.workspace : process.cwd(),
+      agentPreset: typeof config.agentPreset === 'string' && config.agentPreset !== '' ? config.agentPreset : 'whalehunt',
+    })
+    const agent = created?.agent
+    if (agent === undefined) throw new Error('createSession 没有返回 agent')
+    const sessionId = agent.session?.header?.id
+    if (typeof sessionId === 'string' && sessionId !== '') {
+      await writeFile(sessionFile, `${JSON.stringify({ sessionId, at: new Date().toISOString() }, null, 2)}\n`, 'utf8')
+      runtime.agentSessionId = sessionId
+    }
+    runtime.agentReady = true
+    runtime.agentError = null
+    // 把 agent 每个回合的最终文本发回群；工具调用（propose_conclusion 等）自己走通道。
+    let pendingText = ''
+    agent.ctx?.on?.('session/event', (session, event) => {
+      if (session !== agent.session) return
+      if (event?.type === 'assistant/message') {
+        const text = extractAssistantText(event.data?.message)
+        if (text !== '') pendingText = pendingText === '' ? text : `${pendingText}\n\n${text}`
+        return
+      }
+      if (event?.type !== 'turn/end') return
+      const text = pendingText.trim()
+      pendingText = ''
+      runtime.lastAgentTurnAt = new Date().toISOString()
+      const kind = event.data?.reason?.kind
+      runtime.lastError = kind === 'error' ? String(event.data?.reason?.error?.message ?? 'agent 回合失败') : null
+      void flushStatus()
+      if (text !== '') void send(text)
+    })
+    return { agent }
+  } catch (error) {
+    runtime.agentError = error instanceof Error ? error.message : String(error)
+    return null
+  }
 }
 
 /** @type {{configured: boolean, throttle: OutboundThrottle|null, client: QQClient|null, lastGroupOpenid: string|null}} */
