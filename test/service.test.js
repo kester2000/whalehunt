@@ -177,6 +177,44 @@ test('群消息入口：路由、去重与审批应答', async () => {
   }
 })
 
+test('收尾：过程轨进「收尾」节，技巧进草稿区，状态转已解', async () => {
+  const { service, dir } = await makeService()
+  try {
+    await service.registerPuzzle({ puzzleId: '#3', title: '倒影' })
+    await service.writeDraft({ puzzleId: '#3', content: '我猜是 RED' })
+    const result = await service.closePuzzle({
+      puzzleId: '#3',
+      summary: '先看倒影再看字形',
+      path: ['写出倒影', '按笔画排序'],
+      deadEnds: ['直接读字面'],
+      skills: [{
+        name: 'Mirror First',
+        description: '倒影题先镜像再看',
+        when: '题面出现左右对称的残字',
+        steps: ['镜像整页', '按笔画找字'],
+        samples: ['#3：镜像后得到 RED'],
+        boundaries: ['本身对称的字不适用'],
+      }],
+      toolProposal: '建议做成「镜像比对」小工具',
+    })
+    assert.equal(result.status, '已解')
+    assert.equal(result.skillDrafts.length, 1)
+    assert.equal(result.skillDrafts[0].name, 'mirror-first')
+
+    const page = await readFile(join(dir, 'board', 'p3.md'), 'utf8')
+    assert.match(page, /收尾复盘/)
+    assert.match(page, /镜像后得到 RED/)
+    assert.match(page, /建议做成「镜像比对」小工具/)
+
+    const state = service.state
+    assert.equal(state.bindings['#3'].status, '已解')
+    // 技巧必须在草稿区（等人审），而不是直接进 skills/
+    assert.ok(state.drafts.blocks.some(block => block.content.includes('技巧草稿')))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('看板把卡壳与预算超限说出来', async () => {
   const { service, dir } = await makeService()
   try {

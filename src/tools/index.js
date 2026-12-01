@@ -567,6 +567,50 @@ const checkConsistencyTool = defineTool({
   },
 })
 
+/** 收尾工具（§5.4）：过程轨 + 0~3 条技巧草稿。 */
+const closePuzzleTool = defineTool({
+  name: 'whalehunt_close_puzzle',
+  description: '一题收尾：把解题路径/死路/转折写进「收尾」节，0~3 条技巧草拟进草稿区，题目状态转「已解」。只草拟，不写 skill 文件（那要人审）。',
+  parameters: {
+    puzzleId: { type: 'string', required: true, description: '题号。' },
+    summary: { type: 'string', description: '一两句复盘：这题到底怎么解出来的（或为什么放弃）。' },
+    path: { type: 'array', items: { type: 'string' }, description: '解题路径，按发生顺序。' },
+    turningPoints: { type: 'array', items: { type: 'string' }, description: '关键转折——哪一步之后方向变了。' },
+    deadEnds: { type: 'array', items: { type: 'string' }, description: '走过的死路，从题页「死路」节抄。' },
+    skills: {
+      type: 'array',
+      description: '0~3 条技巧草稿。三条门槛（可复用/有样例/有边界）缺一条会被拒。',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          name: { type: 'string', required: true, description: 'kebab-case，能当文件名。' },
+          description: { type: 'string', required: true, description: '一句话：什么情况下用。' },
+          when: { type: 'string', required: true, description: '题型特征 / 触发条件。' },
+          steps: { type: 'array', required: true, items: { type: 'string' }, description: '做法，可执行的步骤。' },
+          samples: { type: 'array', required: true, items: { type: 'string' }, description: '至少一道题的验证记录。' },
+          boundaries: { type: 'array', required: true, items: { type: 'string' }, description: '什么时候不适用。' },
+        },
+      },
+    },
+    toolProposal: { type: 'string', description: '「建议做成工具」的提案（§5.4、D22）：写清输入/输出/调用示例/测试样例。' },
+  },
+  output: { schema: { type: 'string' }, render: (_args, value) => textBlock(value) },
+  async execute(args) {
+    const svc = await service()
+    const result = await svc.closePuzzle(args)
+    return [
+      lines([
+        ['已收尾', `${result.puzzleId} → ${result.status}`],
+        ['收尾节', `${result.ref}（版本 ${result.pageVersion}）`],
+        ['技巧草稿', result.skillDrafts.length === 0 ? '这一题没沉技巧（0 条）' : result.skillDrafts.map(item => `${item.id}（${item.name}）`).join('；')],
+        ['工具提案', result.toolProposal === null ? '无' : '已写进收尾节，等人工审'],
+      ]),
+      result.skillDrafts.length === 0 ? '' : '下一步：把技巧草稿念给人听，人回「过」之后才进 skills/ 目录（我不会自己升格）。',
+    ].filter(Boolean).join('\n\n')
+  },
+})
+
 /** 全部工具，供 apply 统一注册。 */
 export const TOOLS = Object.freeze([
   statusTool,
@@ -574,6 +618,7 @@ export const TOOLS = Object.freeze([
   readBoardTool,
   writeSectionTool,
   writeDraftTool,
+  closePuzzleTool,
   dispatchTool,
   submitConclusionTool,
   proposeConclusionTool,

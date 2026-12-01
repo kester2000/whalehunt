@@ -17,6 +17,7 @@
 | §2 D21–D22 双轨沉淀、工具升格 | `src/core/ideas.js`（`已升skill`） | 提案流程未做 |
 | §2 D23 结论来源 | `src/core/conclusion.js` | 工具层强制 |
 | §2 D24 答案册 + 回填同审 | `src/core/ledger.js`、`src/host/service.js` | 一次事务 |
+| R18 一致性校验 | `whalehunt_check_consistency` + `src/core/template.js: parseConclusionRows` | 主区结论 vs 答案册 |
 | §2 D25 meta 一等题型 | `src/core/template.js`（META_SECTIONS）、`whalehunt_answers_for_round` | |
 | §2 D26 随笔按需推 | `src/core/ideas.js` | |
 | §3 分层 | `src/{core,host,board,tools,preset}` | 通道不知道题，编排不知道谜 |
@@ -29,7 +30,8 @@
 | §5.1 开新题 | `whalehunt_new_puzzle` | 免审 |
 | §5.2 一轮推理 | `src/preset/persona.js`（判断表）、`whalehunt_dispatch` | |
 | §5.3 审核与回填 | `whalehunt_propose_conclusion` + `whalehunt_answer_approval` | 两处落笔 |
-| §5.4 一题收尾 | 🟡 只有「收尾」节 | skill 提案未做 |
+| §5.4 一题收尾 | `whalehunt_close_puzzle` + `src/core/skill.js` | 过程轨进「收尾」节，技巧进草稿区；skill 文件待人审 |
+| §6.7 `SkillDraft` | `src/core/skill.js` | 三条门槛强制，`renderSkillFile` 已写，落盘待人审 |
 | §5.5 meta 从答案册起手 | `whalehunt_dispatch`（`metaRound`） | 答案集由工具取，不许手抄 |
 | §5.6 随笔 | `whalehunt_note_idea`、`service.prepareIdeas` | |
 | §6.1 `InboundEvent` | `src/core/events.js` | 图片必须已落盘 |

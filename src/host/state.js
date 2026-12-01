@@ -12,6 +12,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
+import { createHash } from 'node:crypto'
 
 import { createDraftBook } from '../core/draft.js'
 import { createIdeaBook } from '../core/ideas.js'
@@ -76,6 +77,15 @@ export function defaultDataDir() {
 }
 
 /**
+ * 文本指纹，用来判断盘上的文件是不是"我见过的那一份"。
+ * @param {string} text 文件内容。
+ * @returns {string} 十六进制指纹。
+ */
+function fingerprintText(text) {
+  return createHash('sha256').update(text, 'utf8').digest('hex')
+}
+
+/**
  * 单文档 JSON 状态存储。
  */
 export class StateStore {
@@ -90,6 +100,10 @@ export class StateStore {
     this.data = null
     this.queue = Promise.resolve()
     this.writes = 0
+    /** 上一次读/写时磁盘内容的指纹；用于发现"别人也在写这个文件"。 */
+    this.diskHash = null
+    /** 因为别人先写而重新载入的次数（可观测，不是静默）。 */
+    this.reloads = 0
   }
 
   /**
@@ -112,6 +126,7 @@ export class StateStore {
     try {
       const text = await readFile(this.path, 'utf8')
       this.data = migrate(JSON.parse(text))
+      this.diskHash = fingerprintText(text)
     } catch (error) {
       if (/** @type {any} */ (error)?.code !== 'ENOENT') {
         // 文件坏了也不要静默丢数据：备份后重建，让下一次 open 能继续。
@@ -140,10 +155,26 @@ export class StateStore {
    * @returns {Promise<void>} 写盘完成。
    */
   async #flush() {
+    const text = `${JSON.stringify(this.data, null, 2)}\n`
     const tmp = `${this.path}.tmp-${process.pid}`
-    await writeFile(tmp, `${JSON.stringify(this.data, null, 2)}\n`, 'utf8')
+    await writeFile(tmp, text, 'utf8')
     await rename(tmp, this.path)
+    this.diskHash = fingerprintText(text)
     this.writes += 1
+  }
+
+  /**
+   * 盘上的内容是否已经不是"我读/写时那一份"。
+   * @returns {Promise<boolean>} true 表示别人写过。
+   */
+  async #diskChanged() {
+    try {
+      const text = await readFile(this.path, 'utf8')
+      return this.diskHash !== null && fingerprintText(text) !== this.diskHash
+    } catch (error) {
+      if (/** @type {any} */ (error)?.code === 'ENOENT') return false
+      throw error
+    }
   }
 
   /**
@@ -165,6 +196,14 @@ export class StateStore {
   async transaction(mutator) {
     const run = async () => {
       if (this.data === null) throw new Error('StateStore 还没有 load()')
+      // 单文档 + 内存缓存最怕的不是进程内并发（那有队列），而是"拿旧内存盖掉别人已写进盘的新数据"。
+      // 所以每次事务开头先看盘：变了就重新载入，再在新状态上做读—改—写，而不是盲写。
+      if (await this.#diskChanged()) {
+        const text = await readFile(this.path, 'utf8')
+        this.data = migrate(JSON.parse(text))
+        this.diskHash = fingerprintText(text)
+        this.reloads += 1
+      }
       const draft = structuredClone(this.data)
       const result = await mutator(draft)
       this.data = draft

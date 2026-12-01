@@ -47,6 +47,11 @@ import {
   filterIdeasForBrief,
   sectionPolicy,
   checkConsistency,
+  createSkillDraft,
+  renderCloseSection,
+  renderSkillDraftBlock,
+  MAX_SKILLS_PER_CLOSE,
+  invariant,
   WhaleError,
   CODES,
   parseDecision,
@@ -605,6 +610,71 @@ export class WhalehuntService {
     })
     await this.board.renderIdeas({ book: this.state.ideas })
     return idea
+  }
+
+  /**
+   * 一题收尾（§5.4）：过程轨写进「收尾」节，0~3 条技巧草拟进草稿区。
+   *
+   * 这里**只草拟**，不写 skill 文件、不改随笔状态——那些要人审过（D22）。
+   * @param {{
+   *   puzzleId: string,
+   *   summary?: string,
+   *   path?: string[],
+   *   turningPoints?: string[],
+   *   deadEnds?: string[],
+   *   skills?: Array<Record<string, any>>,
+   *   toolProposal?: string,
+   * }} input 收尾内容。
+   * @returns {Promise<Record<string, any>>} 收尾结果。
+   */
+  async closePuzzle(input) {
+    const puzzleId = normalizePuzzleId(input.puzzleId)
+    const binding = this.state.bindings[puzzleId]
+    if (binding === undefined) throw new WhaleError(CODES.INVALID_DRAFT, `${puzzleId} 还没建档，不能收尾。`)
+    const skills = (input.skills ?? []).map(skill => createSkillDraft(skill))
+    invariant(
+      skills.length <= MAX_SKILLS_PER_CLOSE,
+      CODES.INVALID_SKILL,
+      `一次收尾最多草拟 ${MAX_SKILLS_PER_CLOSE} 条技巧，收到 ${skills.length} 条；先挑最值得留下的。`,
+    )
+    const at = new Date(this.now()).toISOString()
+    const content = renderCloseSection({ ...input, puzzleId, at })
+    const written = await this.board.writePuzzleSection({
+      puzzleId,
+      section: '收尾',
+      content,
+      mode: 'append',
+      kind: binding.kind,
+      stamp: `收尾：${at}`,
+    })
+    const draftBlocks = []
+    for (const skill of skills) {
+      draftBlocks.push(await this.writeDraft({
+        puzzleId,
+        author: 'mainloop',
+        source: `收尾 ${puzzleId}`,
+        content: renderSkillDraftBlock(skill, { puzzleId }),
+      }))
+    }
+    await this.store.transaction(draft => {
+      const target = draft.bindings[puzzleId]
+      target.status = '已解'
+      target.pageVersion = written.version
+      target.updatedAt = at
+    })
+    const pending = this.pendingApprovals().length
+    await this.channel.send(
+      `${puzzleId} 收尾：沉了 ${draftBlocks.length} 条技巧${input.toolProposal === undefined ? '' : '，另有 1 条「建议做成工具」的提案'}，都写在草稿区等审${pending > 0 ? `；当前还有 ${pending} 条待审` : ''}。`,
+      { kind: 'close' },
+    )
+    return {
+      puzzleId,
+      status: '已解',
+      ref: written.ref,
+      pageVersion: written.version,
+      skillDrafts: draftBlocks.map((block, index) => ({ id: block.id, version: block.version, name: skills[index].name })),
+      toolProposal: input.toolProposal ?? null,
+    }
   }
 
   /**
