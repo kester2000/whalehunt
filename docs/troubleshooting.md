@@ -181,3 +181,21 @@ Markdown 把它当 setext 标题，于是成了 `## title: '#T0'`，再经"读�
 **确认**：页面 `## ` 标题数等于模板节数（puzzle 8 个、meta 8 个），且没有 `title:` 开头的节。
 
 **修复已存在的脏页**：从本地 `board/pT0.md` 这类干净底稿重建，再用 `board.write` 覆写一次即可。
+
+## 17. 子会话答对了，白板却记「白跑」——它把结论发去了 send_message
+
+**现象**：`whalehunt_dispatch` 返回「已派单」，但草稿只有一句「子会话没有返回文本，也没有结构化结果」；
+翻子会话日志，它其实答对了，还调了 `send_message` 把 JSON 发给父会话。
+
+**根因**：父会话只读 `started.result.structured`（`structured_output` 工具的产出）。子会话继承了父 preset
+（有 `send_message`、subagent 等工具）和「群聊队友」人格，于是选了"向父会话汇报"这个渠道。
+`REPLY_CONTRACT` 原先只说"返回一个 JSON"，没说**从哪个渠道交**。
+
+**处理**：
+
+1. `src/core/brief.js` 的 `REPLY_CONTRACT` 增加硬要求：用 `structured_output` 提交，不许 `send_message`/普通文本，
+   走其它渠道等于没提交。**改完要重启才生效**；
+2. 运行期应急：在派单材料（如 `文档:题号/题面`）里把同一句要求写进去，下一单就能过；
+3. 诊断：`node scripts/inspect-session.mjs <子会话id>` 看有没有 `tool/call structured_output`。
+
+**确认**：草稿里能看到渲染后的「结论候选 / 它说它看到了什么 / 假设…」，而不是「白跑」占位。

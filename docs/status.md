@@ -361,11 +361,32 @@ Cordis 在未声明 inject 时，**读 `ctx.attachments` 会抛错**，不是返
 - 工具返回的 `ref` 是 `文档:#T0` / `文档:ledger` 这类**页名**（内部主键），不是表格标题——这是与其它后端一致的口径；
 - 新页签创建走的是同一个 `ensurePuzzlePage`（直连实测已验）；为了不给你留垃圾题，没在 Host 上建测试题，等第一道真题自然验。
 
+### 5.16 派单链路闭环实测（2026-12-01 23:05–23:09，`#T0`）
+
+**第一单（子会话 `38f92112`）**：路由/图像/上下文窗全对（`openai-codex/gpt-6.2-astra`、2 个图像块、272000），
+子会话也**答对了**（`no time`，置信度 0.99，还注意到图底部那行 `sample image for D11 test`）；但它把结论用
+`send_message` 发给了父会话，而父会话只读 `structured_output`——于是草稿 v5 记成「白跑」，随后第二步又撞上上游 5xx。
+
+**修复**：`REPLY_CONTRACT` 增加「提交渠道」硬要求（用 `structured_output`，不许 `send_message`/普通文本）；
+代码修复要重启才生效，所以先把同样要求写进 `#T0` 题面做运行期验证。
+
+**第二单（子会话 `d2459ffc`）——完全成功**：
+
+- 子会话：`openai-codex/gpt-6.2-astra`、`contextWindow 272000`、**图像块 2 个**、入 9931 / 出 443 tokens；
+- `structured_output` 捕获到完整 JSON（`answerCandidate: no time`，confidence 1）；
+- 草稿 `#T0#v6` 在**表格白板**的「草稿区」行渲染成人话（结论候选/看到了什么/假设/死路判断）；
+- 子会话正常结束（上一单那种 `failed before it finished` 没再出现）。
+
+**结论**：派单全链路（Host → 子会话 → 原图 → 结构化产出 → 表格草稿）已打通。`REPLY_CONTRACT` 的渠道修复
+要等下一次重启生效；在此之前，派单材料里带一句渠道要求即可（`#T0` 就是这么过的）。
+
 ## 6. 下一步建议顺序
 
-1. **表格白板已生效**（23:03 重启后验证）。下一道真题直接用 `whalehunt_new_puzzle` 建档，`#T1` 页签会自动出现，`题目总表` 加一行。
-2. **等订阅后端恢复后重派 `#T0`**：请求层已验，只差模型回话；要立刻跑通可临时换 `deepseek-account/deepseek-flash`（再重启一次）。
-3. **QQ 凭据 + 真实握手**：填 `appId/appSecret` → 验 token → 群里 @ 一次，确认入站图片落盘并登记成 `附件:`。
+1. **派单已闭环**（`#T0` 实测）。继续的话有两种走法：
+   - 走一遍完整审批闭环：`submit_conclusion` → `propose_conclusion` → 人回「过」→ 答案册写进表格（会给 `#T0` 留一条测试答案）；
+   - 直接开始第一道真题：你发题（图/链接/文字），我用 `whalehunt_new_puzzle` 建档 → 派单。
+2. **QQ 凭据 + 真实握手**：填 `appId/appSecret` → 验 token → 群里 @ 一次，确认入站图片落盘并登记成 `附件:`。
+3. **浏览器**（U2）：带调试端口重启 Chrome，用 `whalehunt_browse` 抓一道真题。
 4. **浏览器**（U2）：带调试端口重启 Chrome，用 `whalehunt_browse` 抓一道真题。
 5. **语料层（P3）**：先出数据源清单（U7），再建 2~3 个库。
 6. **阈值校准（U6）**：一局真实比赛后调 `whalehunt-host.config.policy`。

@@ -175,7 +175,13 @@ export function buildBrief(input) {
   }
 }
 
-/** 子会话必须返回的字段，写进派单正文：不写清楚，它会回你一篇感想。 */
+/**
+ * 子会话必须返回的字段，写进派单正文：不写清楚，它会回你一篇感想。
+ *
+ * 2026-12-01 实测教训：只写"返回一个 JSON"时，子会话可能改用 `send_message` 把结论发给父会话，
+ * 而父会话只读 `structured_output`（`started.result.structured`）——于是白板上只剩"这一单白跑了"。
+ * 所以这里必须把**提交渠道**也钉死，而不是只说内容形状。
+ */
 export const REPLY_CONTRACT = `请只返回一个 JSON 对象，字段如下（缺字段会被打回重来）：
 {
   "expect": "与上面的 expect 相同",
@@ -185,7 +191,11 @@ export const REPLY_CONTRACT = `请只返回一个 JSON 对象，字段如下（�
   "usedAnswers": ["meta 题必填：我用了哪几条答案（题号）"],
   "priorAttemptsStatus": [{"attempt": "原样抄回的死路", "status": "已排除 | 仍可能", "why": "判断依据"}],
   "anomalies": ["这次分析里哪里有缺口、哪里没看清"]
-}`
+}
+
+**提交渠道（必须照做）**：用 \`structured_output\` 工具把这个 JSON 交上去。
+不要调用 \`send_message\`、不要给父会话发消息、也不要用普通文本回复——父会话只读
+\`structured_output\`；走其它渠道等于没有提交，这一单会被当成白跑。`
 
 /**
  * 把子会话的结构化产出渲染成人类可读的 Markdown。
