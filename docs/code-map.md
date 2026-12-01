@@ -49,7 +49,7 @@
 | §7.5 结构性约束 | `src/core/conclusion.js` | |
 | §8.1 题页模板 | `src/core/template.js` `renderPuzzlePage` | |
 | §8.2 人的思路 vs 理解 | 题页两节 | |
-| §8.3 草稿区物理形态 | `src/board/local.js` | 等 U1 定腾讯文档粒度 |
+| §8.3 草稿区物理形态 | `src/board/index.js`（`createBoard`）+ `src/board/local.js` | 契约测试 `test/board-contract.test.js`；腾讯文档后端在 U1 之后实现 |
 | §8.4 写入分级 | `SECTION_POLICY` + `sectionPolicy` | 工具层强制 |
 | §8.5 答案册页 | `renderLedgerPage` | 空缺显式留行 |
 | §8.6 随笔页 | `renderIdeaPage` | |

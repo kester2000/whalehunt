@@ -88,9 +88,13 @@ node scripts/p0/run.mjs            # 期望：4 通过 / 2 阻塞 / 2 待验
 
 ## 8. 可选：腾讯文档白板
 
-在 DSH 里登录腾讯文档连接器。接上后白板后端可从 `LocalBoard` 换成 `TencentDocsBoard`
-（接口同形，编排层不用动）。当前连接器 `disconnected` 时，白板落在
-`%USERPROFILE%\.dsh\whalehunt\board\`。
+1. 确认连接器已装：profile 的 `package.json` 里有 `@deepseek-ai/dsh-tencent-docs`（本项目 profile 已装）；
+2. 打开 Web 侧边栏 **插件**页 → 腾讯文档 → **连接**，完成 OAuth（授权 `docs:read docs:write docs:manage`）；
+3. 连上后模型侧会出现 `mcp__tencent-docs__load_tools`（工具按需加载，共约 225 个）；
+4. 白板后端切换：把 `cordis.patch.yml` 的 `whalehunt-host.config` 加上 `board: tencent-docs`——
+   **只有后端实现完成之后才会生效**，现在选它会在启动时报 `BOARD_UNAVAILABLE`（这是有意的：不静默回退）。
+
+当前白板落在 `%USERPROFILE%\.dsh\whalehunt\board\`（本地文件后端，接口与腾讯文档后端同形）。
 
 ## 9. 数据目录
 

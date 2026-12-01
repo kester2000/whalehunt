@@ -255,6 +255,13 @@ Cordis 在未声明 inject 时，**读 `ctx.attachments` 会抛错**，不是返
 
 还差的一步是**真凭据实测**：填 `appId/appSecret` → `node scripts/p0/qq-token.mjs` 验 token → 群里 @ 一次看是否收到回执与审批消息。
 
+### 5.12 白板后端可替换（2026-12-01 20:5x）
+
+- 抽出**白板契约测试** `test/board-contract.test.js`：建档幂等、append/replace、占位提示替换、不存在的页返回 null、答案册/随笔整页可读回、写未建档页要报错。腾讯文档后端写出来直接套这套测试，编排层不用改。
+- 新增 `src/board/index.js: createBoard()`：Host 配置 `board: local | tencent-docs`。**选到未实现的后端会启动即报错**（`BOARD_UNAVAILABLE`，并说明先做 U1），不会静默回退到本地文件。
+- 顺带修了 `package.json` 里 `./board` 导出指向不存在文件的问题。
+- 连接器现状：`@deepseek-ai/dsh-tencent-docs` 已安装，托管 MCP `https://docs.qq.com/openapi/mcp`，OAuth 作用是 `docs:read docs:write docs:manage`；**未授权时 MCP 是 disconnected**，需要人在 Web 侧边栏「插件」页连接一次。
+
 ## 6. 下一步建议顺序
 
 1. **P2 剩余验收**：meta 缺题场景（故意留 2 题未解，它要先报「还差 2 题」）、随笔筛选（生/废/通用 → Brief 只带前两条）、「该派没派」负向（阈值调 0 应被拒）。D11 已于 12-01 通过。
