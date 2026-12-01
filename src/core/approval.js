@@ -81,6 +81,9 @@ export function createApproval(input) {
     puzzleId: input.puzzleId,
     draftVersion: Number.isInteger(input.draftVersion) ? input.draftVersion : 0,
     summary: input.summary.trim(),
+    // 'answer'（默认）= 回填结论；'skill' = 技巧草稿落盘。两条队列共用一套幂等与词表。
+    kind: input.kind === 'skill' ? 'skill' : 'answer',
+    skillId: input.skillId ?? null,
     answer: input.answer ?? null,
     ledgerEntry: input.ledgerEntry === true,
     requestedAt: input.requestedAt ?? new Date().toISOString(),
@@ -162,6 +165,10 @@ export function approvalExpiry(record, options = {}) {
  */
 export function approvalMessage(record, options = {}) {
   const lines = [`【待审】${record.puzzleId} 草稿 v${record.draftVersion}`, record.summary]
+  if (record.kind === 'skill') {
+    lines[0] = `【待审·技巧】${record.puzzleId} ${record.skillId ?? ''}`.trim()
+    lines.push('通过后会写进 skills/ 目录；驳回必须带理由。')
+  }
   if (record.answer !== null && record.answer !== '') {
     const answer = options.revealAnswer === true ? record.answer : `${record.answer.slice(0, 1)}…（${[...record.answer].length} 字）`
     lines.push(`答案：${answer}`)

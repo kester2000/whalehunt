@@ -434,6 +434,26 @@ export class WhalehuntService {
     }
     const record = decided.record
     const puzzleId = record.puzzleId
+    if (record.kind === 'skill') {
+      // 技巧审批：不碰主区、不碰答案册，只决定这份 skill 落不落盘。
+      const outcome = await this.reviewSkill({
+        skillId: record.skillId,
+        decision: record.decision,
+        decidedBy: record.decidedBy,
+        reason: record.reason,
+      })
+      await this.store.transaction(draft => {
+        draft.approvals[record.approvalId] = record
+      })
+      return {
+        approvalId: record.approvalId,
+        changed: true,
+        decision: record.decision,
+        skillId: record.skillId,
+        file: outcome.file ?? null,
+        note: outcome.note ?? '',
+      }
+    }
     const binding = this.state.bindings[puzzleId]
     if (record.decision === 'reject') {
       const rejectedPage = await this.board.writePuzzleSection({
@@ -676,9 +696,31 @@ export class WhalehuntService {
       target.pageVersion = written.version
       target.updatedAt = at
     })
+    // 技巧审也走审批队列：群里（或通道上）回「过」才落盘，和结论回填同一套幂等与词表。
+    const skillApprovals = await this.store.transaction(draft => {
+      const created = []
+      for (const record of skillRecords) {
+        draft.seq += 1
+        const approval = createApproval({
+          approvalId: `ap-${draft.seq}`,
+          puzzleId,
+          draftVersion: 0,
+          summary: `技巧草稿 ${record.name}：${record.description}（when：${record.when}）`,
+          kind: 'skill',
+          skillId: record.id,
+          requestedAt: at,
+        })
+        draft.approvals[approval.approvalId] = approval
+        created.push(approval)
+      }
+      return created
+    })
+    for (const approval of skillApprovals) {
+      await this.channel.send(approvalMessage(approval), { kind: 'approval' })
+    }
     const pending = this.pendingApprovals().length
     await this.channel.send(
-      `${puzzleId} 收尾：沉了 ${draftBlocks.length} 条技巧${input.toolProposal === undefined ? '' : '，另有 1 条「建议做成工具」的提案'}，都写在草稿区等审${pending > 0 ? `；当前还有 ${pending} 条待审` : ''}。`,
+      `${puzzleId} 收尾：沉了 ${draftBlocks.length} 条技巧${input.toolProposal === undefined ? '' : '，另有 1 条「建议做成工具」的提案'}，已提审（${skillApprovals.map(item => item.approvalId).join('、') || '无'}）${pending > 0 ? `；当前待审共 ${pending} 条` : ''}。`,
       { kind: 'close' },
     )
     return {
@@ -686,7 +728,12 @@ export class WhalehuntService {
       status: '已解',
       ref: written.ref,
       pageVersion: written.version,
-      skillDrafts: draftBlocks.map((block, index) => ({ id: block.id, version: block.version, name: skills[index].name })),
+      skillDrafts: draftBlocks.map((block, index) => ({
+        id: block.id,
+        version: block.version,
+        name: skills[index].name,
+        approvalId: skillApprovals[index]?.approvalId ?? null,
+      })),
       toolProposal: input.toolProposal ?? null,
     }
   }

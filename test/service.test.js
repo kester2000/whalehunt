@@ -250,6 +250,55 @@ test('技巧审：批准才落盘成 skills/<name>.md，驳回必须带理由，
   }
 })
 
+test('技巧审走审批队列：收尾生成待审，回「过」才落盘', async () => {
+  const { service, dir } = await makeService()
+  try {
+    await service.registerPuzzle({ puzzleId: '#5', title: '钟表' })
+    const closed = await service.closePuzzle({
+      puzzleId: '#5',
+      summary: '看指针',
+      skills: [{
+        name: 'Clock Hands',
+        description: '指针题先读角度',
+        when: '图里只有表盘和指针',
+        steps: ['量角度', '换成数字'],
+        samples: ['#5：120° → 4'],
+        boundaries: ['数字时代表盘不适用'],
+      }],
+    })
+    const approvalId = closed.skillDrafts[0].approvalId
+    assert.ok(approvalId, '收尾应当为技巧草稿提一条审批')
+
+    const pending = service.pendingApprovals()
+    assert.equal(pending.length, 1)
+    assert.equal(pending[0].kind, 'skill')
+
+    // 群消息入口也要能把「过」路由到技巧审批上（和结论回填共用一套词表）
+    const decided = await service.handleInbound({
+      eventId: 'e-9',
+      msgId: 'm-9',
+      groupOpenid: 'g-1',
+      senderOpenid: 'openid-zhang',
+      text: '过',
+      attachments: [],
+      quotedMsgId: null,
+      guess: { puzzleId: null, confidence: 0, basis: 'none', basisText: '' },
+      receivedAt: new Date().toISOString(),
+    })
+    assert.equal(decided.approval.decision, 'approve')
+    const file = await readFile(join(dir, 'skills', 'clock-hands.md'), 'utf8')
+    assert.match(file, /name: clock-hands/)
+    assert.equal(service.state.skills[closed.skillDrafts[0].id].status, '已批准')
+    assert.equal(service.pendingApprovals().length, 0)
+
+    // 幂等：同一审批再判一次不动
+    const again = await service.answerApproval({ approvalId, text: '过', decidedBy: 'openid-li' })
+    assert.equal(again.changed, false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('看板把卡壳与预算超限说出来', async () => {
   const { service, dir } = await makeService()
   try {

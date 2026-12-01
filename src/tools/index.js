@@ -333,6 +333,12 @@ const answerApprovalTool = defineTool({
     const svc = await service()
     const result = await svc.answerApproval({ approvalId: args.approvalId, text: args.decisionText, decidedBy: args.decidedBy })
     if (!result.changed) return `没改动：${result.note}`
+    if (result.skillId !== undefined) {
+      if (result.decision === 'reject') {
+        return lines([['已驳回', result.skillId], ['下一步', '理由已记下，下次收尾别再原样提同一条']])
+      }
+      return lines([['已批准', result.skillId], ['文件', result.file ?? '（没写）']])
+    }
     if (result.decision === 'reject') return lines([['驳回', result.reason], ['下一步', '理由已进草稿区，下一轮派单要带上它']])
     /** @type {Array<[string, unknown]>} */
     const rows = [
