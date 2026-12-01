@@ -80,6 +80,28 @@ test('协议：群@事件折成入站原料，非图片附件被过滤', () => {
   assert.equal(parseGroupAtMessage({ t: 'OTHER' }), null)
 })
 
+test('协议：接收所有消息时走 GROUP_MESSAGE_CREATE——只处理 @ 了机器人的，并剥掉 @ 标记', () => {
+  const atBot = {
+    id: 'ev-2',
+    t: 'GROUP_MESSAGE_CREATE',
+    d: {
+      id: 'm-2',
+      content: '<@test-bot-openid> 你好',
+      group_openid: 'g-1',
+      author: { member_openid: 'u-1', username: '容' },
+      mentions: [{ bot: true, id: 'test-bot-openid', is_you: true }],
+    },
+  }
+  const parsed = parseGroupAtMessage(atBot)
+  assert.notEqual(parsed, null)
+  assert.equal(parsed.text, '你好', '@ 标记要从正文里剥掉')
+  assert.equal(parsed.groupOpenid, 'g-1')
+
+  // 没 @ 机器人的普通群消息：不接话。
+  const plain = { ...atBot, d: { ...atBot.d, content: '随便聊聊', mentions: [{ is_you: false }] } }
+  assert.equal(parseGroupAtMessage(plain), null)
+})
+
 /** 假 socket：记录 send，测试里手动触发事件。 */
 class FakeSocket {
   constructor() {

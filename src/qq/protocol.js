@@ -38,6 +38,12 @@ export const TOKEN_PREFIX = 'QQBot'
 
 /** 群消息事件名。 */
 export const GROUP_AT_MESSAGE_CREATE = 'GROUP_AT_MESSAGE_CREATE'
+/**
+ * 群消息事件（另一条链路）：机器人开了「接收所有消息」时，群里**所有**消息都走这个事件，
+ * 而不是 GROUP_AT_MESSAGE_CREATE。2026-12-01 实测：@ 机器人后收到的是这个，
+ * `d.mentions[].is_you === true` 表示这条 @ 了机器人。
+ */
+export const GROUP_MESSAGE_CREATE = 'GROUP_MESSAGE_CREATE'
 
 /**
  * 拼鉴权字符串。
@@ -149,7 +155,25 @@ export function isImageAttachment(attachment) {
 }
 
 /**
- * 把 GROUP_AT_MESSAGE_CREATE 的 payload 折成入站事件原料（还没落盘图片）。
+ * 去掉群消息里的 @ 标记（`<@8F2A…>` / `<@!8F2A…>` 两种写法都见过）。
+ * @param {string} text 原始文本。
+ * @returns {string} 去掉 @ 标记的文本。
+ */
+export function stripMentions(text) {
+  return String(text ?? '')
+    .replace(/<@!?[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/**
+ * 把群消息 payload 折成入站事件原料（还没落盘图片）。
+ *
+ * 两种事件都接：
+ * - `GROUP_AT_MESSAGE_CREATE`：官方文档里的「@ 机器人」事件，只推 @ 消息；
+ * - `GROUP_MESSAGE_CREATE`：机器人开了「接收所有消息」后收到的**全部**群消息
+ *   （2026-12-01 实测：@ 机器人后平台走的是这个）。这种只处理 `mentions[].is_you`
+ *   的，否则会对群里每句话都接话。
  *
  * 注意：图片只给出 URL 与元数据，**落盘与 sha256 由调用方做**——
  * 协议层不碰文件系统，这样它可以被单测直接喂。
@@ -163,11 +187,16 @@ export function isImageAttachment(attachment) {
  *   text: string,
  *   images: Array<{url: string, filename: string, contentType: string, width: number|null, height: number|null, size: number|null}>,
  *   receivedAt: string,
- * }|null} 原料；不是群@事件时返回 null。
+ * }|null} 原料；不是「群里 @ 了机器人」的消息时返回 null。
  */
 export function parseGroupAtMessage(payload) {
-  if (payload?.t !== GROUP_AT_MESSAGE_CREATE) return null
+  const type = payload?.t
+  if (type !== GROUP_AT_MESSAGE_CREATE && type !== GROUP_MESSAGE_CREATE) return null
   const d = payload.d ?? {}
+  if (type === GROUP_MESSAGE_CREATE) {
+    const mentions = Array.isArray(d.mentions) ? d.mentions : []
+    if (!mentions.some(item => item?.is_you === true)) return null
+  }
   const images = (Array.isArray(d.attachments) ? d.attachments : [])
     .filter(isImageAttachment)
     .map(item => ({
@@ -185,8 +214,9 @@ export function parseGroupAtMessage(payload) {
     groupOpenid: String(d.group_openid ?? ''),
     senderOpenid: String(d.author?.member_openid ?? d.author?.id ?? ''),
     senderName: String(d.author?.username ?? ''),
-    // 官方文档说 content 已去掉 @机器人 前缀
-    text: String(d.content ?? '').trim(),
+    // 文档说 GROUP_AT_MESSAGE_CREATE 的 content 已去掉 @ 前缀，但 GROUP_MESSAGE_CREATE
+    // 实测仍带 `<@…>`（2026-12-01），所以统一再剥一遍。
+    text: stripMentions(d.content),
     images,
     receivedAt: new Date().toISOString(),
   }

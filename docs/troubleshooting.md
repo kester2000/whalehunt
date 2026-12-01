@@ -199,3 +199,22 @@ Markdown 把它当 setext 标题，于是成了 `## title: '#T0'`，再经"读�
 3. 诊断：`node scripts/inspect-session.mjs <子会话id>` 看有没有 `tool/call structured_output`。
 
 **确认**：草稿里能看到渲染后的「结论候选 / 它说它看到了什么 / 假设…」，而不是「白跑」占位。
+
+## 18. 群里 @ 了机器人，它一声不吭——事件名是 GROUP_MESSAGE_CREATE
+
+**现象**：网关 `READY`、凭据也换到了 token，但群里 @ 机器人后它不回；抓包能看到事件已经推到客户端了。
+
+**根因**：机器人开了「接收所有消息」时，群消息走 **`GROUP_MESSAGE_CREATE`**，不是文档里写的
+`GROUP_AT_MESSAGE_CREATE`。原解析器只认后者，事件被整条丢掉。
+
+两种事件的差别：
+- `GROUP_AT_MESSAGE_CREATE`：只推 @ 消息，正文已去掉 @ 前缀；
+- `GROUP_MESSAGE_CREATE`：推**所有**群消息，`d.mentions[].is_you === true` 表示 @ 了机器人，
+  正文还带 `<@openid>` 标记（实测 2026-12-01）。
+
+**处理**：`src/qq/protocol.js` 两种都接；`GROUP_MESSAGE_CREATE` 只在 `is_you` 时处理（否则群里每句话都接话），
+正文用 `stripMentions()` 去掉 `<@…>`。`test/qq.test.js` 钉住「@ 消息 → 解析」「非 @ 消息 → null」「@ 标记被剥掉」。
+
+**确认**：重启后群里 @ 一次，机器人回一条；`scripts/p0/qq-token.mjs` 与 `qq-handshake.mjs` 仍应通过。
+
+**调试手段**：起一个独立监听进程（`QQClient` + `onDispatch` 打日志），不依赖 DSH 重启就能确认事件到底有没有到。
