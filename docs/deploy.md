@@ -1,0 +1,117 @@
+# 换一台机器部署鲸寻
+
+> 目标：在一台全新机器上，从 `git clone` 走到「群里能收到消息、能派单、能回填」。
+> 每一步都有**验收命令**，别凭感觉判断"应该好了"。
+
+## 0. 先决条件
+
+| 项 | 要求 | 验收 |
+|---|---|---|
+| Node | ≥ 22（要 zstd 解压与 `node:test`） | `node -v` |
+| DSH | 已安装并能启动一次（会生成 profile） | 打开 GUI 看到会话界面 |
+| Git | 带凭据（HTTPS + Credential Manager 即可） | `git ls-remote <repo>` |
+| 网络 | 能访问智谱 `open.bigmodel.cn` | 跑一次 `node scripts/p0/run.mjs` 看路由项 |
+
+## 1. 克隆并装好钩子
+
+```bash
+git clone <repo> && cd whalehunt
+git config core.hooksPath .githooks      # 保密闸门，必须做
+node --test                              # 全绿再往下（当前 95 项）
+```
+
+## 2. 装进 DSH（bundle）
+
+用 DSH 的 plugin_manager 执行 `install_bundle`，target 指向本仓库目录。
+装完 profile 的 `package.json` 里会出现：
+
+```json
+"dependencies": { "@whalehunt/whalehunt": "link:D:/code/whalehunt" }
+```
+
+> **路径因机器而异**：`link:` 后面的绝对路径要指向你这台机器的克隆位置。
+> 装完**必须完整退出 DSH 再启动**（见第 5 步的"重启不等于重启"）。
+
+验收：重启后新开会话，选「鲸寻」preset，工具面应有 **18 个** `whalehunt_*` 工具。
+
+## 3. 合并 profile 补丁
+
+把 [`deploy/profile.patch.example.yml`](../deploy/profile.patch.example.yml) 里的三段合并进
+`%USERPROFILE%\.dsh\profiles\<profile>\cordis.patch.yml`（**合并条目，不是整文件替换**）：
+
+1. `llm-pi-ai` 的 `glm` provider —— **一定要带 `contextWindow: 131072`**；
+2. `agent-default-model` —— 主循环用的快模型；
+3. `permission` —— 本机开发用 `danger-full-access`，真比赛建议回 `workspace-write` + `ask`。
+
+## 4. 凭据
+
+把 coding-plan key 写进 `%USERPROFILE%\.dsh\.credentials.yaml` 的 `refs`：
+
+```yaml
+refs:
+  GLM_API_KEY: <你的 key>
+```
+
+> 这个文件**永远不进 git**（`.gitignore` + pre-commit 钩子 + CI 都在拦）。
+
+验收：`node scripts/p0/run.mjs` 里「推理子会话路由」应当是 ✅，且 `doctor.json` 里
+`routes["glm/glm-5.4"].ok = true`。
+
+## 5. 重启（这一步最容易假成功）
+
+**完整退出** DSH（不是关窗口），确认进程没了，再启动。然后：
+
+```bash
+git config core.hooksPath .githooks
+node scripts/doctor-env.mjs        # 环境自检，阻塞项要全绿
+node scripts/p0/run.mjs            # 期望：4 通过 / 2 阻塞 / 2 待验
+```
+
+> 判断"到底是不是新进程"：`Get-NetTCPConnection -LocalPort <GUI端口>` 看持有者 PID 的启动时间。
+> 旧进程占着端口时，新实例会自己退出，你的"重启"其实是空操作。
+
+## 6. 可选：QQ 通道
+
+1. 在机器人后台拿 `appId` / `appSecret`，并打开「接收所有消息」；
+2. 填进 `cordis.patch.yml` 的 `whalehunt-qq.config`；
+3. 先验凭据：`$env:QQ_APP_ID=...; $env:QQ_APP_SECRET=...; node scripts/p0/qq-token.mjs`（只打印 token 位数）；
+4. 凭据通过后再实现/启用 WebSocket 握手（当前是骨架，见 `src/qq/index.js`）。
+
+## 7. 可选：浏览器取题（CDP）
+
+```powershell
+# 关掉所有 Chrome 窗口后：
+& "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222
+```
+
+验收：`node scripts/p0/run.mjs` 第 7 项转绿；`whalehunt_browse` 能 `probe`。
+
+## 8. 可选：腾讯文档白板
+
+在 DSH 里登录腾讯文档连接器。接上后白板后端可从 `LocalBoard` 换成 `TencentDocsBoard`
+（接口同形，编排层不用动）。当前连接器 `disconnected` 时，白板落在
+`%USERPROFILE%\.dsh\whalehunt\board\`。
+
+## 9. 数据目录
+
+```
+%USERPROFILE%\.dsh\whalehunt\
+  state.json      绑定/待审/去重/预算/答案册/随笔/草稿（单文档 + 原子替换）
+  board/pT1.md    每题一页
+  board/ledger.md 答案册整页
+  board/ideas.md  随笔页
+  channel.log     没有 QQ 通道时的出站记录（能看到它本来想发什么）
+  doctor.json     启动自检（路由、凭据、preset）
+```
+
+## 10. 验收清单（部署完成）
+
+- [ ] `node --test` 全绿
+- [ ] `node scripts/p0/run.mjs` 0 失败
+- [ ] `node scripts/doctor-env.mjs` 阻塞项全绿
+- [ ] 新会话工具面 18 个 `whalehunt_*`
+- [ ] `whalehunt_status` 能读出数据目录
+- [ ] 派一单 → 草稿区出现 `#N#v1` → 子会话日志有 `request/header`（`node scripts/inspect-session.mjs <id>`）
+- [ ] 有图时：`whalehunt_attach_image` → 派单 → 日志里 `图像块 ≥ 1`
+
+踩过的坑都在 [troubleshooting.md](troubleshooting.md)，部署前先扫一眼能省两小时。

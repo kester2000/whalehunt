@@ -1,0 +1,107 @@
+# 踩坑与排查
+
+> 只记**真踩过**的坑。每条写清：现象 → 根因 → 处理 → 怎么确认已经好。
+> 新坑先进这里，再考虑要不要写成脚本或测试。
+
+## 1. 工具装了却调不动：`cannot get property "xxx" without inject`
+
+**现象**：`whalehunt_attach_image` 出现在工具面里，一调就报 `cannot get property "attachments" without inject`。
+
+**根因**：Cordis 里读未声明 `inject` 的服务会**抛错**（不是返回 undefined）。`ensure import` 写对了不代表能取到服务。
+
+**处理**：在插件入口加 `export const inject = [... , 'attachments']`。
+
+**确认**：重启后调一次登记图片，能返回 `附件:名称` 就对了。已用 `test/tools-surface.test.js` 钉住。
+
+## 2. 「重启了但代码没生效」
+
+**现象**：改了 `inject` / 插件入口，重启后行为没变。
+
+**根因**：两个坑叠在一起——① 插件在进程启动时加载，模块级声明不会热更新；② DSH 是单实例，
+旧进程没退干净时新实例抢不到锁会**自己退出**，你以为重启了，其实还在旧进程上。
+
+**处理**：完整退出所有 `DeepSeek Harness` 进程再启动。
+
+**确认**：`Get-NetTCPConnection -LocalPort <GUI端口>` 看持有者 PID 的启动时间是不是刚才。
+
+## 3. `contextWindow` 默认是 1,000,000
+
+**现象**：长材料派单被服务端硬拒。
+
+**根因**：`llm-pi-ai` 不写 `contextWindow` 时用默认值，GLM-5.4 的真实上限远小于它。
+
+**处理**：profile 的 `llm-pi-ai.models[glm-5.4]` 下加 `contextWindow: 131072`。
+
+**确认**：`node scripts/inspect-session.mjs <子会话id>` 输出 `上下文窗 131072`。
+
+## 4. 会话日志只解出 1 个事件
+
+**现象**：94KB 的 `session.v4.jsonl.zstd` 解出来只有一个 session 头。
+
+**根因**：日志是**多帧 zstd**（每次追加一帧），`zstdDecompressSync` 只解第一帧。
+
+**处理**：按帧魔数切分后逐帧解 —— 已实现进 `scripts/inspect-session.mjs`。
+
+## 5. 空节看起来"有内容"
+
+**现象**：解析材料时，从没人填写过的节也被当成有正文。
+
+**根因**：建页面时写了占位提示（`（解题路径复盘…）`），它不是内容但也不是空。
+
+**处理**：`emptySectionHint()` 导出来做判断；`setSection` 追加时若该节只有占位提示，直接替换掉。
+
+## 6. 手工改 `state.json` 不生效 / 丢更新
+
+**现象**：外部脚本写了 `state.json`，运行中的鲸寻看不到；更早还出现过「题页有 v2、状态里没有」。
+
+**根因**：状态在内存里，事务直接用内存副本覆盖磁盘。
+
+**处理**：`StateStore.transaction` 开头比对磁盘指纹，变了就先重新载入再读—改—写。
+
+**注意**：`snapshot()`（看板、`whalehunt_status`）仍然只看内存，**外部写入要等下一次事务才可见**。
+
+## 7. Windows 沙箱授权失败：`grantWrite(...) failed`
+
+**现象**：`pwsh` 一执行就报 `windows-acl workspace grant failed: Win32Error 5`。
+
+**根因**：工作目录缺少 `WRITE_OWNER`/`WRITE_DAC`，DSH 无法为它建立写授权。
+
+**处理**：用 `diagnose-windows-sandbox-acl` 技能的一键脚本修（会备份并打印回滚命令）；
+或者把会话切成「完全权限」临时继续。
+
+**确认**：修完 `writeOwner` 应为 true，再跑一次原本失败的命令。
+
+## 8. 执行策略禁止运行脚本
+
+**现象**：`& 'xxx.ps1'` 报「因为在此系统上禁止运行脚本」。
+
+**处理**：`powershell.exe -ExecutionPolicy Bypass -File '<脚本>' ...`（不是 `pwsh`，这台机器上是 Windows PowerShell 5.1）。
+
+## 9. 写文件偶发 `ReplaceFileW EIO (Win32 1175)`
+
+**现象**：编辑器/工具原子替换写文件失败。
+
+**根因**：杀毒或索引服务短暂占用目标文件。
+
+**处理**：原样重试一次基本就过；连续失败再换写入方式（先写临时文件再 rename）。
+
+## 10. 审批"发不出去"
+
+**现象**：以为审批发群里了，群里没动静。
+
+**根因**：QQ 通道没凭据时 `channel.send` 只写 `channel.log`，不会连 QQ。
+
+**确认**：看 `%USERPROFILE%\.dsh\whalehunt\channel.log` 最后几行——有内容说明"它想发"，但没人收到。
+
+## 11. 技巧审匹配不到
+
+**现象**：群里回「过」，技巧草稿没落盘。
+
+**根因**：收尾时只发了句「等审」，没建 `ApprovalRecord`，群里那句话没有可匹配的目标。
+
+**处理**：已改成收尾即生成 `ap-N`（`kind: 'skill'`）并进统一审批队列；多条待审时会要求带题号重发。
+
+## 12. QQ 被动回复有硬上限
+
+60 分钟内最多 5 条被动回复，超出只能转主动消息（群内 20 qpm）。
+节流器在 `src/qq/index.js`，改平台口径时先看那组常量。

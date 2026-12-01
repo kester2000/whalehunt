@@ -243,7 +243,7 @@ export function renderPuzzlePage(input) {
  * @param {string} section 节名。
  * @returns {string} 占位文本。
  */
-function emptySectionHint(section) {
+export function emptySectionHint(section) {
   switch (section) {
     case '题面': return '（原文、附件引用、图注区）'
     case '答案集': return '（本区答案由 answers_for_round() 注入，不需要人抄）'

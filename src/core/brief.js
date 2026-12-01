@@ -249,9 +249,11 @@ export function renderBrief(brief) {
   lines.push(brief.question)
   lines.push('')
   lines.push('## 材料')
+  const attached = new Set((brief.resolvedMaterials ?? []).filter(item => item.ok === true).map(item => item.ref))
   for (const material of brief.materials) {
     const note = material.note === '' ? '' : `（${material.note}）`
-    lines.push(`- [${material.kind}] ${material.ref}${note}`)
+    const marker = attached.has(material.ref) ? '（正文已附在下文）' : ''
+    lines.push(`- [${material.kind}] ${material.ref}${note}${marker}`)
   }
   lines.push('')
   if (brief.kind === 'meta' && brief.roundAnswers !== null) {

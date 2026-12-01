@@ -1,0 +1,50 @@
+# 这台机器上「鲸寻」需要的 profile 补丁片段
+#
+# 用法：把这些条目合并进
+#   %USERPROFILE%\.dsh\profiles\<profile>\cordis.patch.yml
+# 它们是**顶层数组的条目**（和 patch 文件里已有条目并列），不是完整文件。
+#
+# 合并后重启 DSH，再用 node scripts/doctor-env.mjs 自检。
+
+# ① 推理模型路由（GLM-5.4 coding plan）。没有这段，派单会报 NO_REASONER。
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      glm:
+        displayName: GLM 5.4 (coding plan)
+        api: openai-completions
+        baseURL: https://open.bigmodel.cn/api/coding/paas/v4
+        apiKeyEnv: GLM_API_KEY
+        models:
+          - id: glm-5.4
+            name: GLM 5.4
+            input: [ 'text', 'image' ]
+            # 必须写：不写时 pi-ai 用默认 1,000,000，长材料会被服务端硬拒。
+            contextWindow: 131072
+  disabled: false
+
+# ② 主循环默认模型（快模型）。按你的 plan 改 provider/model。
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: deepseek-account
+    model: deepseek-flash
+    reasoningEffort: high
+
+# ③ 权限预设。danger-full-access 把审批关掉，适合本机开发；
+#    真跑比赛建议回到 workspace-write + ask。
+- id: permission
+  name: "@deepseek-ai/dsh-permission-presets"
+  config:
+    presets:
+      read-only:
+        sandbox: read-only
+        approval: ask
+      workspace-write:
+        sandbox: workspace-write
+        approval: ask
+      danger-full-access:
+        sandbox: danger-full-access
+        approval: never
+    defaultPreset: danger-full-access

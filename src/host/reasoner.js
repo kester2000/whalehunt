@@ -56,6 +56,15 @@ export async function buildPromptContent(brief) {
   /** @type {Array<Record<string, any>>} */
   const content = [{ type: 'text', text: `${renderBrief(brief)}\n\n${REPLY_CONTRACT}` }]
   const anomalies = []
+  // 主循环派单前已经把 文档:/草稿: 引用解析成正文，这里直接附在 Brief 后面。
+  for (const item of brief.resolvedMaterials ?? []) {
+    if (item.ok !== true) {
+      anomalies.push(`${item.ref} 没解析到正文：${item.note ?? '原因未知'}`)
+      continue
+    }
+    const tail = item.note === undefined || item.note === '' ? '' : `\n（${item.note}）`
+    content.push({ type: 'text', text: `【材料 ${item.ref}】\n${item.text}${tail}` })
+  }
   const registry = attachmentRegistry()
   for (const material of brief.materials) {
     if (material.kind !== 'image') continue

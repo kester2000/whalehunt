@@ -5,7 +5,33 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { buildBrief } from '../src/core/brief.js'
-import { childName, createDshReasoner, guessMediaType, saveLocalImage, toDispatchReply } from '../src/host/reasoner.js'
+import { buildPromptContent, childName, createDshReasoner, guessMediaType, saveLocalImage, toDispatchReply } from '../src/host/reasoner.js'
+
+test('派单正文：解析到正文的材料要附在后面，解析失败的写进 anomalies', async () => {
+  const brief = buildBrief({
+    puzzleId: '#3',
+    question: '这题像什么题型？',
+    materials: [
+      { kind: 'text', ref: '文档:p3/题面' },
+      { kind: 'text', ref: '文档:p3/死路' },
+    ],
+    priorAttempts: [],
+    expect: 'hypothesis',
+  })
+  const { content, anomalies } = await buildPromptContent({
+    ...brief,
+    resolvedMaterials: [
+      { ref: '文档:p3/题面', kind: 'text', ok: true, text: '图上写着 NO TIME' },
+      { ref: '文档:p3/死路', kind: 'text', ok: false, note: '还是空的' },
+    ],
+  })
+  const joined = content.map(block => block.text ?? '').join('\n')
+  assert.match(joined, /【材料 文档:p3\/题面】/)
+  assert.match(joined, /图上写着 NO TIME/)
+  assert.match(joined, /正文已附在下文/, 'Brief 的材料清单要标出正文在哪')
+  assert.equal(anomalies.length, 1)
+  assert.match(anomalies[0], /没解析到正文/)
+})
 
 test('子会话只交结构化结论、不产文本时，回复要自己渲染出来', () => {
   const reply = toDispatchReply(

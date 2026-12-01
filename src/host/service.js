@@ -46,6 +46,7 @@ import {
   tokenGuard,
   filterIdeasForBrief,
   sectionPolicy,
+  emptySectionHint,
   checkConsistency,
   createSkillDraft,
   renderCloseSection,
@@ -791,6 +792,91 @@ export class WhalehuntService {
   }
 
   /**
+   * 把 `文档:` / `草稿:` 引用解析成正文（U16）。
+   *
+   * 以前这些引用只是标签：子会话拿到「文档:pT1/题面」只能自己去调读白板的工具，
+   * 而它未必会调——于是"材料在手上"变成一句空话。这里在派单前把正文取出来附上，
+   * 取不到就明确记一笔异常，让子会话知道这一块是空的。
+   * @param {Record<string, any>} brief 已校验的 Brief。
+   * @returns {Promise<Array<{ref: string, kind: string, ok: boolean, text?: string, note?: string}>>} 解析结果。
+   */
+  async resolveMaterials(brief) {
+    const state = this.state
+    const resolved = []
+    for (const material of brief.materials) {
+      if (material.kind === 'image') continue
+      try {
+        if (material.kind === 'text') {
+          resolved.push(await this.#resolveTextMaterial(material, state))
+        } else {
+          resolved.push(this.#resolveDraftMaterial(material, brief, state))
+        }
+      } catch (error) {
+        resolved.push({ ref: material.ref, kind: material.kind, ok: false, note: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    return resolved
+  }
+
+  /**
+   * 解析一条 `文档:页/节` 材料。
+   * @param {{ref: string}} material 材料。
+   * @param {Record<string, any>} state 状态快照。
+   * @returns {Promise<{ref: string, kind: string, ok: boolean, text?: string, note?: string}>} 结果。
+   */
+  async #resolveTextMaterial(material, state) {
+    const rest = material.ref.slice('文档:'.length)
+    const slash = rest.indexOf('/')
+    const head = slash === -1 ? rest : rest.slice(0, slash)
+    const section = slash === -1 ? '' : rest.slice(slash + 1).trim()
+    if (section === '') {
+      return { ref: material.ref, kind: 'text', ok: false, note: '引用里没写节名，写成 文档:p3/题面 这种。' }
+    }
+    let binding = Object.values(state.bindings).find(item => item.pageRef === `文档:${head}`)
+    if (binding === undefined) {
+      try {
+        const id = normalizePuzzleId(head)
+        binding = state.bindings[id]
+      } catch {
+        binding = undefined
+      }
+    }
+    if (binding === undefined) {
+      return { ref: material.ref, kind: 'text', ok: false, note: `${head} 还没建档，读不到这一节。` }
+    }
+    const read = await this.board.readPuzzleSection({ puzzleId: binding.puzzleId, section, kind: binding.kind })
+    const body = (read.content ?? '').trim()
+    if (body === '' || read.content === null) {
+      return { ref: material.ref, kind: 'text', ok: false, note: `${binding.puzzleId} 的「${section}」还是空的。` }
+    }
+    // 只有建档时的占位提示（「（解题路径复盘…）」这类）也算空——它不是内容。
+    if (body === emptySectionHint(section).trim()) {
+      return { ref: material.ref, kind: 'text', ok: false, note: `${binding.puzzleId} 的「${section}」只有占位提示，还没人填。` }
+    }
+    return { ref: material.ref, kind: 'text', ok: true, ...truncateMaterial(read.content) }
+  }
+
+  /**
+   * 解析一条 `草稿:vN` 材料。
+   * @param {{ref: string}} material 材料。
+   * @param {Record<string, any>} brief 已校验的 Brief。
+   * @param {Record<string, any>} state 状态快照。
+   * @returns {{ref: string, kind: string, ok: boolean, text?: string, note?: string}} 结果。
+   */
+  #resolveDraftMaterial(material, brief, state) {
+    const match = /^草稿:v?(\d+)$/.exec(material.ref.trim())
+    if (match === null) {
+      return { ref: material.ref, kind: 'draft', ok: false, note: '草稿引用要写成 草稿:v1。' }
+    }
+    const version = Number(match[1])
+    const block = state.drafts.blocks.find(item => item.puzzleId === brief.puzzleId && item.version === version)
+    if (block === undefined) {
+      return { ref: material.ref, kind: 'draft', ok: false, note: `${brief.puzzleId} 没有 v${version} 这一版草稿。` }
+    }
+    return { ref: material.ref, kind: 'draft', ok: true, ...truncateMaterial(block.content) }
+  }
+
+  /**
    * 一致性校验：主区结论 vs 答案册（R18）。
    * @param {Array<{puzzleId: string, raw: string}>} mainArea 主区读到的结论。
    * @returns {Promise<Array<Record<string, any>>>} 差异。
@@ -822,7 +908,8 @@ export class WhalehuntService {
       return { dispatched: false, rule: decision.rule, reason: decision.reason, mustReport: decision.mustReport, brief }
     }
     const reply = await this.reasoner.dispatch({
-      brief,
+      // 把引用解析出来的正文一并交下去：Brief 自己不含白板内容，子会话不该为它多跑一轮工具。
+      brief: { ...brief, resolvedMaterials: await this.resolveMaterials(brief) },
       agent: context.agent,
       signal: context.signal,
       ctx: context.ctx,
@@ -907,6 +994,18 @@ export class WhalehuntService {
   pendingApprovals() {
     return Object.values(this.state.approvals).filter(record => record.decision === null)
   }
+}
+
+/**
+ * 材料正文的硬上限：一份材料超过这个长度就截断并说明，免得一份长草稿把上下文顶爆。
+ * @param {string} text 正文。
+ * @param {number} [max] 上限字符数。
+ * @returns {{text: string, note?: string}} 结果。
+ */
+function truncateMaterial(text, max = 8000) {
+  const body = String(text ?? '').trim()
+  if (body.length <= max) return { text: body }
+  return { text: body.slice(0, max), note: `正文过长（${body.length} 字符），已截到前 ${max} 字符。` }
 }
 
 /**

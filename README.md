@@ -23,6 +23,9 @@
 
 进度、偏差与待办写在 [docs/status.md](docs/status.md)；设计书章节到代码的映射在 [docs/code-map.md](docs/code-map.md)。
 
+**换机器部署**看 [docs/deploy.md](docs/deploy.md)（含验收清单），踩过的坑在 [docs/troubleshooting.md](docs/troubleshooting.md)。
+部署前先跑 `node scripts/doctor-env.mjs` 做环境自检。
+
 ## 目录
 
 ```

@@ -299,6 +299,37 @@ test('技巧审走审批队列：收尾生成待审，回「过」才落盘', as
   }
 })
 
+test('派单会把 文档:/草稿: 引用解析成正文交给子会话', async () => {
+  const { service, dir, reasoner } = await makeService()
+  try {
+    await service.registerPuzzle({ puzzleId: '#3', title: '倒影' })
+    await service.writeSection({ puzzleId: '#3', section: '题面', content: '图上写着 NO TIME，三个字' })
+    await service.writeDraft({ puzzleId: '#3', content: '我先看倒影' })
+    await service.dispatch({
+      puzzleId: '#3',
+      question: '像什么题型？',
+      expect: 'hypothesis',
+      materials: [
+        { kind: 'text', ref: '文档:p3/题面' },
+        { kind: 'draft', ref: '草稿:v1' },
+        { kind: 'text', ref: '文档:p3/死路' },
+      ],
+      priorAttempts: [],
+      trigger: 'new_puzzle',
+    })
+    const sent = reasoner.calls[0]
+    const resolved = sent.resolvedMaterials
+    assert.equal(resolved.length, 3)
+    assert.equal(resolved[0].ok, true)
+    assert.match(resolved[0].text, /NO TIME/)
+    assert.equal(resolved[1].ok, true)
+    assert.match(resolved[1].text, /先看倒影/)
+    assert.equal(resolved[2].ok, false, '空的节要明确报没解析到')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('看板把卡壳与预算超限说出来', async () => {
   const { service, dir } = await makeService()
   try {
