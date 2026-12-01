@@ -10,7 +10,7 @@
 |---|---|
 | 领域核心（契约/规范化/台账/筛选/状态机） | ✅ 已实现，120 项 `node --test` 全绿 |
 | Host 状态层 + 编排（绑定/待审/去重/预算/审批双写） | ✅ 已实现并装进 profile |
-| 白板（本地文件后端 / 腾讯文档后端） | ✅ 两个后端都过同一套契约测试；腾讯文档已实测「建页 → 写 → 读回」 |
+| 白板（本地文件 / 腾讯文档 / 腾讯在线表格 三个后端） | ✅ 同一套契约测试；当前用 **在线表格**：一个页签一道题，A=节、B=内容、C=最后写入 |
 | agent 面工具（18 个） | ✅ 已注册进 `鲸寻` preset（`whalehunt_attach_image` 是最晚加的，旧会话快照里仍是 14 个） |
 | 鲸寻 preset（人格 + 工具面 + fs/bash/subagent/web） | ✅ 已激活 |
 | 浏览器取题（CDP 直连已登录 Chrome） | ✅ 适配层已实现（协议层有测试）；接管需要你带调试端口重启 Chrome（U2） |
@@ -93,4 +93,4 @@ git config core.hooksPath .githooks
 - **QQ 通道**（§4.1）：把 appId/appSecret 填进 `whalehunt-qq.config`，再跑 `node scripts/p0/qq-token.mjs` 确认凭据能用；网关客户端已实现（`src/qq/client.js`），缺真凭据实测。
 - **浏览器接管**（U2）：Chrome 要以 `--remote-debugging-port=9222` 启动一次（会重开窗口，登录态还在）。接上后 `whalehunt_browse` 就能 open/read/click/screenshot；截图会尽量登记成 `附件:` 原图。
 
-> 腾讯文档（U1）已接通：官方连接器依赖 DSH 0.2.3 的 `mcpManager` OAuth，本机 0.2.2 装不了；白板后端直接走腾讯文档托管 MCP（`scripts/tencent-oauth.mjs` 一次性授权 → `src/board/tencent-docs.js`）。详见 [docs/status.md](docs/status.md) §5.14。
+> 腾讯文档（U1）已接通，且按使用者要求改成**在线表格**：官方连接器依赖 DSH 0.2.3 的 `mcpManager` OAuth，本机 0.2.2 装不了；白板后端直接走腾讯文档托管 MCP（`scripts/tencent-oauth.mjs` 一次性授权 → `src/board/tencent-sheet.js`）。一个页签一道题，另有「题目总表 / 答案册 / 随笔」。详见 [docs/status.md](docs/status.md) §5.15。

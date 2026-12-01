@@ -98,14 +98,17 @@ node scripts/p0/run.mjs            # 期望：4 通过 / 2 阻塞 / 2 待验
 
 1. `node scripts/tencent-oauth.mjs` —— 脚本会打印一个授权 URL，在**本机浏览器**打开并点「授权」；
    token 落到 `%USERPROFILE%\.dsh\whalehunt\tencent-oauth.json`（一年有效，别提交）；
-2. 脚本会告诉你/或手动建一份「智能文档」，把它的 `fileId` 填进 profile：
-   `whalehunt-host.config.board: tencent-docs` + `boardOptions.fileId`；
+2. 建一份文件并把它 `fileId` 填进 profile（**两种格式二选一**）：
+   - `board: tencent-sheet`（**推荐，在线表格**）：一个页签一道题，A=节、B=内容、C=最后写入；
+     另有 `题目总表` / `答案册` / `随笔` 三个页签；
+   - `board: tencent-docs`（智能文档）：一题一页，页内按节分块；
 3. **完整重启 DSH**（`board` 在 Host 启动时读取）。
 
-之后白板就是一个智能文档：每题一页（标题 `#T1`）、`答案册` 一页、`随笔` 一页。
-读回是 MDX，由 `src/board/tencent-docs.js` 折成模板用的 Markdown 子集。
+验收：新建一道题 → 表格里出现 `#T1` 页签（或文档里出现 `#T1` 页）→ 写一节 → 内容出现在对应行；
+`node --test` 里白板契约（三个后端）全过。
 
-验收：新建一道题 → 文档里出现 `#T1` 页 → 写一节 → 页面上能看到；`node --test` 里白板契约两条都过。
+> 表格格式的坑：`sheet.delete_sheet` 不允许删最后一个页签（错误 12009）；页签在但骨架缺时，
+> `ensurePuzzlePage` 会重建骨架，不会把坏页当真。
 
 当前默认仍是本地文件后端 `%USERPROFILE%\.dsh\whalehunt\board\`（离线调试用）。
 

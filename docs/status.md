@@ -332,9 +332,33 @@ Cordis 在未声明 inject 时，**读 `ctx.attachments` 会抛错**，不是返
 
 **当前数字**：`node --test` **120 项全绿**（白板契约 ×5 + MDX/分页/表格折算 ×5）；工具面 18 个；`doctor-env` 18/20（QQ、Chrome 可选）。
 
+### 5.15 白板改成「在线表格 + 一题一页签」（2026-12-01 23:2x，按使用者要求）
+
+使用者明确：**不用文档分节的白板格式，用表格格式**；并确认「一个页签是一道题」。于是新增第三个后端：
+
+| 项 | 形态 |
+|---|---|
+| 载体 | 腾讯**在线表格**（sheet）「鲸寻白板」，`fileId EgaTxGAoQWWQ`（sheet 链接 `https://docs.qq.com/sheet/DRWdhVHhHQW9RV1dR`） |
+| 题页 | 一个页签 = 一道题，页签名就是题号（`#T0`）；列固定 **A=节/字段、B=内容、C=最后写入** |
+| 题页行 | 先 7 行元信息（题号/题名/类型/链接/来源/难度/状态），再 8 行节（题面/人的思路/鲸寻的理解/假设与验证/草稿区/结论候选/死路/收尾） |
+| 其它页签 | `题目总表`（一行一题：题号/题名/状态）、`答案册`（9 列表格）、`随笔`（状态/范围/作者/时间/想法） |
+| 代码 | [`src/board/tencent-sheet.js`](../src/board/tencent-sheet.js) `TencentSheetBoard`；backend 名 `tencent-sheet` |
+
+实测（真实表格）：
+
+- `ensurePuzzlePage` 建页签 + 骨架 + 总表行；`readPuzzleSection` 读占位；`writePuzzleSection` append 后读回；`renderLedger`/`renderIdeas` 各自建页签并落表；
+- 页面布局已核对：`#T0` 页签 A1:C3 是表头，B 列逐行为题面/人的思路/…/死路；`题目总表` 有 `#T0` 行；`随笔` 三行；
+- 三个后端（local / tencent-docs / tencent-sheet）**跑同一套契约测试**，`node --test` 120 项全绿。
+
+旧的 smartcanvas 文档白板已停用（腾讯侧状态显示已删除），`#T0` 的 8 个节与 3 条随笔已迁进表格。
+
+**踩到的坑**：`sheet.delete_sheet` 不能删最后一个页签（`code 12009, cannot delete last displayed sheet`）；所以 `ensurePuzzlePage` 遇到"页签在但骨架缺"时会**重建骨架**，而不是把坏页当真。
+
+**要生效还得再重启一次 DSH**（Host 启动时读 `board`）：重启后白板写入落到表格。
+
 ## 6. 下一步建议顺序
 
-1. **白板已切到腾讯文档**（重启后生效，已验证）。下一道真题直接用 `whalehunt_new_puzzle` 建档，页会出现在「鲸寻白板」里。
+1. **重启让 Host 切到 `tencent-sheet`**：之后建档/写节/答案册/随笔都进表格；再建一道题看页签是否自动出现。
 2. **等订阅后端恢复后重派 `#T0`**：请求层已验，只差模型回话；要立刻跑通可临时换 `deepseek-account/deepseek-flash`（再重启一次）。
 3. **QQ 凭据 + 真实握手**：填 `appId/appSecret` → 验 token → 群里 @ 一次，确认入站图片落盘并登记成 `附件:`。
 4. **浏览器**（U2）：带调试端口重启 Chrome，用 `whalehunt_browse` 抓一道真题。

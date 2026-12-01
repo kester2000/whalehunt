@@ -66,9 +66,14 @@
     skillsDir: D:/code/whalehunt/skills
     # 白板后端：默认 local（离线文件）。要用腾讯文档就：
     #   1) node scripts/tencent-oauth.mjs 完成一次 OAuth；
-    #   2) 把 board 改成 tencent-docs，fileId 填脚本/文档 URL 里的那份智能文档 id。
+    #   2) 把 board 改成 tencent-sheet（在线表格，一个页签一道题）或 tencent-docs（智能文档，一页一题），
+    #      fileId 填对应文件的 id（表格 URL 里 docs.qq.com/sheet/<id> 的那段）。
     # 官方连接器（@deepseek-ai/dsh-tencent-docs）要 DSH 0.2.3 的 OAuth，本机 0.2.2 装不了。
     board: local
+    # board: tencent-sheet
+    # boardOptions:
+    #   fileId: <在线表格 fileId>
+    #   title: 鲸寻白板
     # board: tencent-docs
     # boardOptions:
     #   fileId: <智能文档 fileId>

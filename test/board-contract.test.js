@@ -7,8 +7,9 @@ import test from 'node:test'
 import { createBoard } from '../src/board/index.js'
 import { LocalBoard } from '../src/board/local.js'
 import { TencentDocsBoard } from '../src/board/tencent-docs.js'
+import { TencentSheetBoard } from '../src/board/tencent-sheet.js'
 
-test('后端选择：默认 local；腾讯文档可构造；不认识的后端要启动即报错', () => {
+test('后端选择：默认 local；腾讯文档/腾讯表格可构造；不认识的后端要启动即报错', () => {
   const dir = 'C:/tmp/x'
   const { board, backend } = createBoard({ dir })
   assert.equal(backend, 'local')
@@ -18,6 +19,10 @@ test('后端选择：默认 local；腾讯文档可构造；不认识的后端�
   const tencent = createBoard({ backend: 'tencent-docs', dir })
   assert.equal(tencent.backend, 'tencent-docs')
   assert.ok(tencent.board instanceof TencentDocsBoard)
+
+  const sheet = createBoard({ backend: 'tencent-sheet', dir })
+  assert.equal(sheet.backend, 'tencent-sheet')
+  assert.ok(sheet.board instanceof TencentSheetBoard)
 
   assert.throws(() => createBoard({ backend: 'nope', dir }), (error) => /可选/.test(error.message))
 })
@@ -68,9 +73,59 @@ function createFakeMcp() {
 }
 
 /**
+ * 假的在线表格 MCP：一个文件、多个页签、单元格网格。
+ * @returns {{sheets: Map<string, {name: string, cells: Map<number, Map<number, string>>}>, callTool: Function}} 假客户端。
+ */
+function createFakeSheetMcp() {
+  /** @type {Map<string, {name: string, cells: Map<number, Map<number, string>>}>} */
+  const sheets = new Map()
+  let seq = 0
+  return {
+    sheets,
+    async callTool(name, args = {}) {
+      switch (name) {
+        case 'manage.create_file':
+          return { error: '', file_id: 'sheet-file-1', url: 'https://docs.qq.com/sheet/TEST' }
+        case 'sheet.get_sheet_info':
+          return { error: '', sheets: [...sheets].map(([id, sheet]) => ({ sheet_id: id, sheet_name: sheet.name })) }
+        case 'sheet.add_sheet': {
+          const id = `tab-${++seq}`
+          sheets.set(id, { name: String(args.name), cells: new Map() })
+          return { error: '' }
+        }
+        case 'sheet.set_range_value': {
+          const sheet = sheets.get(args.sheet_id)
+          if (sheet === undefined) return { error: `没有页签 ${args.sheet_id}` }
+          for (const value of args.values ?? []) {
+            if (!sheet.cells.has(value.row)) sheet.cells.set(value.row, new Map())
+            const text = value.string_value ?? ''
+            if (text === '') sheet.cells.get(value.row).delete(value.col)
+            else sheet.cells.get(value.row).set(value.col, text)
+          }
+          return { error: '' }
+        }
+        case 'sheet.get_cell_data': {
+          const sheet = sheets.get(args.sheet_id)
+          if (sheet === undefined) return { error: `没有页签 ${args.sheet_id}` }
+          const cells = []
+          for (const [row, cols] of sheet.cells) {
+            for (const [col, text] of cols) {
+              cells.push({ row, col, string_value: text, value_type: 'STRING', number_value: 0, bool_value: false, formula: '', rich_string: [] })
+            }
+          }
+          return { error: '', cells, csv_data: '' }
+        }
+        default:
+          throw new Error(`假表格 MCP 没有实现工具 ${name}`)
+      }
+    },
+  }
+}
+
+/**
  * 白板后端契约（§8.3）。
  *
- * 换后端（腾讯文档）时，这个文件一行不改、实现换一个对象就要能全过——
+ * 换后端（腾讯文档 / 腾讯表格）时，这个文件一行不改、实现换一个对象就要能全过——
  * 否则编排层的读写语义就会在两个后端之间悄悄分叉。
  */
 
@@ -86,6 +141,13 @@ const BACKENDS = [
       mcp: createFakeMcp(),
       decode: text => text,
       registryPath: join(dir, 'tencent-board.json'),
+    }),
+  },
+  {
+    name: 'TencentSheetBoard',
+    make: async dir => new TencentSheetBoard({
+      mcp: createFakeSheetMcp(),
+      registryPath: join(dir, 'tencent-sheet.json'),
     }),
   },
 ]
