@@ -40,8 +40,19 @@
     - id: whalehunt-browser
       name: '@whalehunt/whalehunt/browser'
       config:
-        # 接管已登录的 Chrome：需要它以 --remote-debugging-port=9222 启动（U2）。
+        # 本机只有 Edge（158），CDP 全链路已实测（D13/U2），不用装 Chrome。
+        # 端点与 scripts/edge-cdp.mjs 相同：默认 9222。
         endpoint: http://127.0.0.1:9222
+        # 端点不通就自己拉起本地 Edge——DSH 重启、机器重启后不用再手工跑脚本。
+        # 端点已经通了（你手动起的 Edge/Chrome，或脚本起的实例）就不起，照旧接管。
+        # 拉起用**专用 profile**：Edge/Chrome 从 136 起对默认 profile 一律忽略调试端口；
+        # 目录与 scripts/edge-cdp.mjs 共用（默认 %LOCALAPPDATA%\whalehunt\edge-profile），
+        # 在那里登录过一次，之后手工起/自动起都一直记得。改这里就能换浏览器或换 profile。
+        launch:
+          enabled: true
+          executable: ''      # 留空 = 自动找 Edge（再找 Chrome）；要指定就写绝对路径或 %LOCALAPPDATA%\...
+          profileDir: ''      # 留空 = %LOCALAPPDATA%\whalehunt\edge-profile（Chrome 则 chrome-profile）
+          waitMs: 15000       # 冷启动等端点通的上限；超时会报出可执行文件与 profile
     - id: whalehunt-corpus
       name: '@whalehunt/whalehunt/corpus'
       config:

@@ -6,7 +6,11 @@
  * 工具只依赖 `src/core` 的纯逻辑与 Host 服务，不直接碰文档 API。
  * @module @whalehunt/whalehunt/tools
  */
+import { readFile } from 'node:fs/promises'
+import { basename } from 'node:path'
+
 import { CODES, WhaleError } from '../core/errors.js'
+import { imageSize, mediaTypeOf } from '../core/image-size.js'
 import { normalizePuzzleId } from '../core/puzzle-id.js'
 import { parseConclusionRows } from '../core/template.js'
 import { peekSingleton } from '../shared/registry.js'
@@ -111,7 +115,7 @@ const newPuzzleTool = defineTool({
       ['已建档', `${result.puzzleId}${result.round === null ? '' : `（${result.round}）`}`],
       ['题页', result.pageRef],
       ['新建', result.created ? '是' : '已存在，沿用'],
-      ['下一步', '用 whalehunt_write_section 把题面写进「题面」节，再决定是否派单'],
+      ['下一步', '用 whalehunt_write_section 把题面写进「题面」节；页面若另有风味文本（FT），单独写进「风味文本」节，再决定是否派单'],
     ])
   },
 })
@@ -122,7 +126,7 @@ const readBoardTool = defineTool({
   description: '读白板：某道题的某一节，或整页答案册/随笔页。白板是你的外部记忆——上下文丢了也要能从这里捡回来。',
   parameters: {
     puzzleId: { type: 'string', description: '题号；读答案册/随笔页时不用给。' },
-    section: { type: 'string', description: '节名，如 题面 / 人的思路 / 草稿区 / 死路 / 结论候选。' },
+    section: { type: 'string', description: '节名，如 题面 / 风味文本 / 人的思路 / 草稿区 / 死路 / 结论候选。' },
     page: { type: 'string', enum: ['puzzle', 'ledger', 'ideas'], description: '要读哪一页，默认 puzzle。' },
   },
   output: { schema: { type: 'string' }, render: (_args, value) => textBlock(value) },
@@ -149,7 +153,7 @@ const readBoardTool = defineTool({
     const binding = svc.state.bindings[puzzleId]
     if (binding === undefined) throw new WhaleError(CODES.INVALID_DRAFT, `${puzzleId} 还没建档。`)
     if (args.section === undefined) {
-      return `题页 ${binding.pageRef}（${binding.kind}，状态 ${binding.status}）\n可用节：题面 / 人的思路 / 鲸寻的理解 / 假设与验证 / 草稿区 / 结论候选 / 死路 / 收尾`
+      return `题页 ${binding.pageRef}（${binding.kind}，状态 ${binding.status}）\n可用节：题面 / 风味文本 / 人的思路 / 鲸寻的理解 / 假设与验证 / 草稿区 / 结论候选 / 死路 / 收尾`
     }
     const read = await svc.board.readPuzzleSection({ puzzleId, section: args.section, kind: binding.kind })
     return read.content === null
@@ -161,10 +165,10 @@ const readBoardTool = defineTool({
 /** 写免审节工具。 */
 const writeSectionTool = defineTool({
   name: 'whalehunt_write_section',
-  description: '写题页的免审节（题面 / 鲸寻的理解 / 死路 / 收尾）。「人的思路」只读，「结论候选」必须走审批——写错地方会被拒绝。',
+  description: '写题页的免审节（题面 / 风味文本 / 鲸寻的理解 / 死路 / 收尾）。「人的思路」只读，「结论候选」必须走审批——写错地方会被拒绝。题面只写文字：图要用 whalehunt_board_images 放进「题面图」，只写附件名或链接人看不到图。',
   parameters: {
     puzzleId: { type: 'string', required: true, description: '题号。' },
-    section: { type: 'string', required: true, description: '节名：题面 / 鲸寻的理解 / 死路 / 收尾。' },
+    section: { type: 'string', required: true, description: '节名：题面 / 风味文本 / 鲸寻的理解 / 死路 / 收尾。' },
     content: { type: 'string', required: true, description: '要写的内容（Markdown）。' },
     mode: { type: 'string', enum: ['append', 'replace'], description: '追加或替换，默认 append。' },
   },
@@ -172,7 +176,13 @@ const writeSectionTool = defineTool({
   async execute(args) {
     const svc = await service()
     const result = await svc.writeSection(args)
-    return lines([['已写入', `${result.section}（${result.ref}）`], ['版本', result.version]])
+    const looksLikeImageReference = args.section === '题面' && /附件:|https?:\/\//u.test(String(args.content ?? ''))
+    return [
+      lines([['已写入', `${result.section}（${result.ref}）`], ['版本', result.version]]),
+      looksLikeImageReference
+        ? '⚠️ 题面里出现了 附件: 或 URL——这些对人不是图（打开表格看不到）。题图要用 whalehunt_board_images 放进「题面图」块；附件名只留给派单。'
+        : '',
+    ].filter(Boolean).join('\n\n')
   },
 })
 
@@ -400,14 +410,15 @@ const noteIdeaTool = defineTool({
 /** 浏览器取题工具。 */
 const browseTool = defineTool({
   name: 'whalehunt_browse',
-  description: '接管已登录的 Chrome 取题：新开/切换页面并读文字与交互元素、点下一层、截图。截图登记成原图附件后可放进派单。',
+  description: '接管已登录的浏览器（Chrome/Edge，CDP）取题：新开/切换页面并读文字与交互元素、点下一层、下载题图登记成原图附件、截图。端点没开时会按默认配置自动拉起本地 Edge，不用先跑脚本。',
   parameters: {
-    action: { type: 'string', required: true, enum: ['probe', 'open', 'read', 'click', 'screenshot'], description: '要做什么。' },
+    action: { type: 'string', required: true, enum: ['probe', 'open', 'read', 'click', 'images', 'screenshot'], description: '要做什么。' },
     url: { type: 'string', description: 'open 用的地址。' },
-    urlIncludes: { type: 'string', description: 'read/click/screenshot 时按 url 片段选页面。' },
+    urlIncludes: { type: 'string', description: 'read/click/images/screenshot 时按 url 片段选页面。' },
     selector: { type: 'string', description: 'click 用的 CSS 选择器，优先于 text。' },
     text: { type: 'string', description: 'click 用的可见文字。' },
-    name: { type: 'string', description: 'screenshot 的附件名，派单里写 附件:<name>。' },
+    name: { type: 'string', description: 'images/screenshot 的附件名前缀，派单里写 附件:<name>（images 会加 -01 后缀）。' },
+    minWidth: { type: 'integer', description: 'images 时只取宽度 ≥ 这个值的图，默认 120（挡掉头像和图标）。' },
     maxChars: { type: 'integer', description: '正文上限，默认 12000。' },
   },
   output: { schema: { type: 'string' }, render: (_args, value) => textBlock(value) },
@@ -431,11 +442,27 @@ const browseTool = defineTool({
         ? `点到了（${result.how}），现在在 ${result.url}。要取内容就再 action=read。`
         : `没点到：${result.url} 里没有匹配的元素。先 read 看一眼交互元素清单，别猜。`
     }
+    if (args.action === 'images') {
+      const saved = await port.saveImages({ urlIncludes: args.urlIncludes, name: args.name, minWidth: args.minWidth })
+      if (saved.length === 0) {
+        return '这页没有可取的图（宽 ≥ 阈值的 img 一个都没有）。要么题面是纯文字，要么图在 iframe/背景图里——先 action=read 看 iframes 数，再决定要不要截图。'
+      }
+      const ok = saved.filter(item => item.error === undefined)
+      const failed = saved.filter(item => item.error !== undefined)
+      return lines([
+        ['取图', `${ok.length} 张成功，${failed.length} 张失败`],
+        ...ok.map(item => [`#${item.name}`, `${item.width}×${item.height} → ${item.ref}${item.registered ? '（已登记原图）' : '（没登记上原图，只有文件）'}\n    文件：${item.path}`]),
+        ...failed.map(item => [`#${item.name}`, `失败：${item.error}　${item.src}`]),
+        ['派单写法', ok.length === 0 ? '没有可派单的图' : ok.map(item => `附件:${item.name}`).join('、')],
+        ['放进白板', ok.length === 0 ? '' : `whalehunt_board_images（puzzleId, images: ${ok.map(item => `"附件:${item.name}"`).join(', ')}）——只写附件名，人打开表格看不到图`],
+      ])
+    }
     const shot = await port.screenshot({ urlIncludes: args.urlIncludes, name: args.name })
     return lines([
       ['截图', `${shot.bytes} 字节 → ${shot.path}`],
       ['附件名', shot.ref],
       ['能进派单', shot.registered ? '可以（已登记原图附件）' : '不行：当前没有 attachments 服务，这张图只能自己看，别当原图派单'],
+      ['放进白板', `whalehunt_board_images（puzzleId, images: ["${shot.ref}"]）——只写附件名，人打开表格看不到图`],
     ])
   },
 })
@@ -448,13 +475,16 @@ const browseTool = defineTool({
  */
 function renderPageSnapshot(page, label) {
   const interactive = (page.interactive ?? []).slice(0, 30).map(item => `- ${item.tag}「${item.text}」${item.href === '' ? '' : ` → ${item.href}`}　(${item.selector})`)
+  const images = page.images ?? []
   return [
     `${label}：${page.title}`,
     page.url,
     page.truncated ? `（正文超过 ${page.text.length} 字，已截断——需要更多就再让 read 一次或直接截图）` : '',
     page.iframes > 0 ? `⚠️ 页面里有 ${page.iframes} 个 iframe：题面可能在里面，正文可能不全（anomalies）。` : '',
+    images.length > 0 ? `⚠️ 页面里有 ${images.length} 张图（≥60px）：文字读不到它们，题面可能在图里。要原图就 action=images 下载登记成附件，别用文字转述代替。` : '',
     '',
     page.text,
+    images.length === 0 ? '' : `\n## 图片\n${images.map(image => `- ${image.width}×${image.height} ${image.alt === '' ? '(无 alt)' : image.alt}　${image.src}`).join('\n')}`,
     interactive.length === 0 ? '' : `\n## 可交互元素\n${interactive.join('\n')}`,
   ].filter(Boolean).join('\n')
 }
@@ -519,9 +549,96 @@ const attachImageTool = defineTool({
       lines([
         ['已登记', `${saved.ref}（${saved.mediaType}，${saved.bytes} 字节）`],
         ['下一步', `派单时 materials 里写 {"kind":"image","ref":"${saved.ref}","note":"原图直发"}`],
+        ['放进白板', `whalehunt_board_images（puzzleId, images: ["${saved.ref}"]）——只登记附件，人打开表格看不到图`],
       ]),
       '提醒：这一张现在是真的图像块，不是文字描述。派单后从子会话日志能看到 image 块。',
     ].join('\n')
+  },
+})
+
+/**
+ * 把题图放进白板（人看得见的那种）。
+ *
+ * 为什么单独一个工具：写节只写文字，`附件:名` 与 URL 对人不是图——他们打开表格看到的是
+ * 一串认不出的引用。图片得走表格的插图接口，并且按行的像素尺寸排版，才能看清。
+ */
+const boardImagesTool = defineTool({
+  name: 'whalehunt_board_images',
+  description: '把题图真正放进题页末尾的「题面图」块，人打开白板就能看见。只把 附件:名 或 URL 写进题面等于没放——那是给派单用的引用，人看不见图。',
+  parameters: {
+    puzzleId: { type: 'string', required: true, description: '题号。' },
+    images: {
+      type: 'array',
+      required: true,
+      items: { type: 'string' },
+      description: '按显示顺序给：附件:名（whalehunt_browse 的 images / whalehunt_attach_image 产出），或本地绝对路径。',
+    },
+    note: { type: 'string', description: '图块上方的补充说明（可选）。' },
+  },
+  output: { schema: { type: 'string' }, render: (_args, value) => textBlock(value) },
+  async execute(args) {
+    const svc = await service()
+    const entries = Array.isArray(args.images) ? args.images : []
+    if (entries.length === 0) throw new WhaleError(CODES.INVALID_BRIEF, '至少要给一张图：附件:名，或本地绝对路径。')
+    if (entries.length > 40) throw new WhaleError(CODES.INVALID_BRIEF, `一次最多放 40 张（现在 ${entries.length} 张）：分批放，别把一次请求撑爆。`)
+    const { imagePathRegistry, resolveImagePath } = await import('../host/reasoner.js')
+    const prepared = []
+    const problems = []
+    for (const entry of entries) {
+      const text = String(entry ?? '').trim()
+      if (text === '') {
+        problems.push('（空字符串）')
+        continue
+      }
+      const attachmentName = text.startsWith('附件:') ? text.slice('附件:'.length).trim() : null
+      const path = attachmentName === null ? text : resolveImagePath(attachmentName)
+      if (path === null || path === '') {
+        problems.push(`${text}：没有登记本地文件（先 whalehunt_browse action=images 下载，或直接给绝对路径）`)
+        continue
+      }
+      let data
+      try {
+        data = await readFile(path)
+      } catch (error) {
+        problems.push(`${text}：读不了 ${path}（${/** @type {any} */ (error)?.code ?? error}）`)
+        continue
+      }
+      const size = imageSize(data)
+      if (size === null) {
+        problems.push(`${text}：读不出图片尺寸（支持 png/jpeg/gif/webp/bmp）`)
+        continue
+      }
+      prepared.push({
+        name: attachmentName ?? basename(path).replace(/\.[^.]+$/u, ''),
+        data,
+        mediaType: mediaTypeOf(path),
+        width: size.width,
+        height: size.height,
+      })
+    }
+    if (problems.length > 0) {
+      const known = [...imagePathRegistry().keys()].slice(0, 12)
+      throw new WhaleError(
+        CODES.INVALID_BRIEF,
+        `有 ${problems.length} 张没法放：${problems.join('；')}。${known.length === 0 ? '' : `现在登记过的附件名：${known.join('、')}。`}`,
+      )
+    }
+    const result = await svc.addPuzzleImages({
+      puzzleId: args.puzzleId,
+      images: prepared,
+      ...(args.note === undefined ? {} : { note: args.note }),
+    })
+    return [
+      lines([
+        ['已放上白板', `${result.inserted} 张 → ${result.ref}`],
+        ['重复跳过', result.skipped === 0 ? '' : `${result.skipped} 张（同名图只放一次）`],
+        ['图块位置', result.headingRow === null ? '' : `第 ${result.headingRow + 1} 行「题面图」往下`],
+      ]),
+      result.failed.length === 0
+        ? ''
+        : `⚠️ 这几张没放成：${result.failed.map(item => `${item.name}（${item.error}）`).join('；')}。同名重试即可，已放进去的不会重复。`,
+      '人打开表格往下翻就能看到图；派单仍写 附件:名，不要用文字转述。',
+    ].filter(Boolean).join('\n\n')
   },
 })
 
@@ -660,6 +777,7 @@ export const TOOLS = Object.freeze([
   noteIdeaTool,
   browseTool,
   attachImageTool,
+  boardImagesTool,
   checkConsistencyTool,
   corpusQueryTool,
   corpusCatalogTool,

@@ -13,6 +13,7 @@ import { GLOBAL_SCOPE, IDEA_STATUSES } from './ideas.js'
 
 /** 题页固定骨架；节名由工具维护，人能改内容但不改节名。 */
 export const PUZZLE_SECTIONS = Object.freeze([
+  '风味文本',
   '题面',
   '人的思路',
   '鲸寻的理解',
@@ -41,6 +42,7 @@ export const META_SECTIONS = Object.freeze([
  */
 export const SECTION_POLICY = Object.freeze({
   题面: 'free',
+  风味文本: 'free',
   答案集: 'free',
   人的思路: 'readonly',
   鲸寻的理解: 'free',
@@ -245,7 +247,8 @@ export function renderPuzzlePage(input) {
  */
 export function emptySectionHint(section) {
   switch (section) {
-    case '题面': return '（原文、附件引用、图注区）'
+    case '题面': return '（原文；题图用 whalehunt_board_images 放到页末「题面图」，这里只写文字，别写附件名或链接）'
+    case '风味文本': return '（FT / flavor text：题面之外那段叙述，常藏解题提示；与正文分开抄，别把两段混在一起）'
     case '答案集': return '（本区答案由 answers_for_round() 注入，不需要人抄）'
     case '人的思路': return '（人写；按时间追加，不覆盖。鲸寻只读）'
     case '鲸寻的理解': return '（它对「人的思路」的复述 + 它不同意的地方 + 它的疑问）'

@@ -164,7 +164,13 @@ add('QQ 凭据（可选）', qqId !== '', qqId === '' ? '没填：通道保持�
 
 // 8. 浏览器调试端口（可选）
 const cdp = await reachable('http://127.0.0.1:9222/json/version')
-add('Chrome 调试端口 9222（可选）', cdp, cdp ? '可连' : '连不上：whalehunt_browse 用不了', '用 --remote-debugging-port=9222 重启 Chrome，并保持登录态', true)
+add(
+  '浏览器调试端口 9222（可选）',
+  cdp,
+  cdp ? '可连' : '当下没起（第一次 whalehunt_browse 会按默认配置自动拉起本地 Edge）',
+  '调一次 whalehunt_browse（probe）会自己拉起；手工兜底 node scripts/edge-cdp.mjs',
+  true,
+)
 
 // 9. git 钩子（本仓库的保密闸门）
 const hooksPath = (() => {

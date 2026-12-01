@@ -7,7 +7,10 @@
  * @module @whalehunt/whalehunt/browser/cdp
  */
 
-/** 默认调试端点（Chrome 需带 `--remote-debugging-port=9222` 启动）。 */
+/**
+ * 默认调试端点。任何 Chromium 都行（Chrome / Edge / Brave），只要它带
+ * `--remote-debugging-port=9222 --user-data-dir=<非默认目录>` 启动。
+ */
 export const DEFAULT_ENDPOINT = 'http://127.0.0.1:9222'
 
 /**
@@ -175,7 +178,7 @@ export async function listTargets(options = {}) {
     return await response.json()
   } catch (error) {
     if (error instanceof CdpError) throw error
-    throw new CdpError(`连不上 ${endpoint}：${/** @type {Error} */ (error).message}。Chrome 需要以 --remote-debugging-port 启动，且那个窗口是你已登录的那个。`)
+    throw new CdpError(`连不上 ${endpoint}：${/** @type {Error} */ (error).message}。浏览器需要以 --remote-debugging-port=9222 --user-data-dir=<专用目录> 启动（Chrome/Edge 都行），且那个窗口要保留你的登录态。`)
   } finally {
     clearTimeout(timer)
   }
@@ -208,24 +211,44 @@ export async function openTab(options) {
  * @returns {Promise<{connection: CdpConnection, target: Record<string, any>}>} 连接与目标。
  */
 export async function attachToPage(options = {}) {
-  const targets = await listTargets({ endpoint: options.endpoint })
-  if (options.pageUrl !== undefined) {
-    const created = await openTab({ endpoint: options.endpoint, url: options.pageUrl })
-    targets.push(created)
-  }
+  const targets = await listTargets({ endpoint: options.endpoint, fetchImpl: options.fetchImpl })
+  const created = options.pageUrl === undefined
+    ? undefined
+    : await openTab({ endpoint: options.endpoint, url: options.pageUrl, fetchImpl: options.fetchImpl })
+  if (created !== undefined) targets.push(created)
   const pages = targets.filter(target => target.type === 'page' && typeof target.webSocketDebuggerUrl === 'string')
-  const picked = options.urlIncludes === undefined
-    ? pages[0]
-    : pages.find(target => target.url.includes(options.urlIncludes))
+  // 新开的标签页**不一定**排在列表第一个（浏览器按自己的规则排），所以先按 id 认领，
+  // 认不到才退回 urlIncludes / 第一个页面——否则 `open` 会读到上一个前台页，静默拿错题面。
+  const picked = pickPage(pages, options, created)
   if (picked === undefined) {
     throw new CdpError(
       pages.length === 0
-        ? '这个 Chrome 里没有可调试的页面目标。确认它是以 --remote-debugging-port 启动的。'
+        ? '这个浏览器里没有可调试的页面目标。确认它是以 --remote-debugging-port 启动的。'
         : `没有 url 含 ${options.urlIncludes} 的页面。现有：${pages.map(target => target.url).join('、')}`,
     )
   }
   const connection = await connectWebSocket(picked.webSocketDebuggerUrl, { WebSocketImpl: options.WebSocketImpl })
   return { connection, target: picked }
+}
+
+/**
+ * 从页面目标里挑出要连的那个。
+ * @param {Array<Record<string, any>>} pages 可调试页面。
+ * @param {{urlIncludes?: string}} options 选择条件。
+ * @param {Record<string, any>} [created] 刚新开的那个目标。
+ * @returns {Record<string, any>|undefined} 选中项。
+ */
+function pickPage(pages, options, created) {
+  if (created !== undefined) {
+    const claimed = pages.find(target => created.id !== undefined && target.id === created.id)
+      ?? pages.find(target => created.webSocketDebuggerUrl !== undefined && target.webSocketDebuggerUrl === created.webSocketDebuggerUrl)
+    if (claimed !== undefined) return claimed
+  }
+  if (options.urlIncludes === undefined) {
+    // 自动拉起后浏览器里先有一个 about:blank；`read`/`click` 不带 urlIncludes 时别读到那张空白页。
+    return pages.find(target => target.url !== 'about:blank') ?? pages[0]
+  }
+  return pages.find(target => target.url.includes(options.urlIncludes))
 }
 
 /**
@@ -254,13 +277,109 @@ export async function evaluateJson(connection, expression) {
 }
 
 /**
+ * 等页面加载完（`document.readyState === 'complete'`）。
+ *
+ * 新开的标签页和刚点完的跳转都是"先有目标、后面才把内容填进去"，
+ * 不等一下就读，拿到的是空白页——而空白页和"登录失效"长得一样（R8）。
+ * @param {CdpConnection} connection 连接。
+ * @param {{timeoutMs?: number, pollMs?: number, urlIncludes?: string, notBlank?: boolean}} [options]
+ *   上限、轮询间隔；`notBlank` 用于新开标签页——它在导航开始前会短暂停在 about:blank，
+ *   只看 readyState 会把空白页当成加载完。
+ * @returns {Promise<boolean>} 等到返回 true，超时返回 false（不抛错，后面照读）。
+ */
+export async function waitForLoad(connection, options = {}) {
+  const deadline = Date.now() + (options.timeoutMs ?? 5000)
+  const pollMs = options.pollMs ?? 150
+  for (;;) {
+    try {
+      const snapshot = await evaluateJson(connection, '({ state: document.readyState, url: location.href })')
+      const state = String(snapshot?.state ?? '')
+      const url = String(snapshot?.url ?? '')
+      const settled = state === 'complete' && url !== ''
+      if (settled && (options.notBlank !== true || url !== 'about:blank') && (options.urlIncludes === undefined || url.includes(options.urlIncludes))) return true
+    } catch {
+      // 新标签页的执行上下文可能还没建好，下一轮再问。
+    }
+    if (Date.now() >= deadline) return false
+    await new Promise(resolve => setTimeout(resolve, pollMs))
+  }
+}
+
+/**
+ * 等页面正文长度稳定下来。
+ *
+ * `readyState === 'complete'` 只说明壳子加载完了，SPA（比如 heptadec 的题面站）是在这之后才用 XHR
+ * 把题目填进去的。实测：`open` 等到 complete 就返回，拿到的是「正在加载题目详情…」（99 字）；
+ * 几百毫秒后同一页是 929 字的真题面。所以新开页面要再等一次"字数不动了"。
+ * @param {CdpConnection} connection 连接。
+ * @param {{timeoutMs?: number, intervalMs?: number}} [options] 上限与采样间隔。
+ * @returns {Promise<boolean>} 稳定返回 true，超时 false（不抛错，后面照读）。
+ */
+export async function waitForTextStable(connection, options = {}) {
+  const deadline = Date.now() + (options.timeoutMs ?? 4000)
+  const intervalMs = options.intervalMs ?? 400
+  let previous = null
+  for (;;) {
+    try {
+      const length = await evaluateJson(connection, 'document.body === null ? 0 : document.body.innerText.length')
+      if (previous !== null && length === previous) return true
+      previous = length
+    } catch {
+      // 执行上下文可能还没建好，下一轮再问。
+    }
+    if (Date.now() >= deadline) return false
+    await new Promise(resolve => setTimeout(resolve, intervalMs))
+  }
+}
+
+/**
+ * 列出页面里的图片（题面常常整页都是图，只读 innerText 会把题漏掉一半）。
+ * @param {CdpConnection} connection 连接。
+ * @param {{minWidth?: number, maxImages?: number}} [options] 过滤与上限。
+ * @returns {Promise<Array<{src: string, alt: string, width: number, height: number}>>} 图片清单。
+ */
+export async function listImages(connection, options = {}) {
+  const minWidth = options.minWidth ?? 120
+  const maxImages = options.maxImages ?? 40
+  const expression = `JSON.stringify([...document.querySelectorAll('img')]
+    .filter((img) => (img.currentSrc || img.src) !== '' && !/^data:/i.test(img.currentSrc || img.src) && img.naturalWidth >= ${minWidth})
+    .slice(0, ${maxImages})
+    .map((img) => ({ src: img.currentSrc || img.src, alt: img.alt || '', width: img.naturalWidth, height: img.naturalHeight })))`
+  return evaluateJson(connection, expression)
+}
+
+/**
+ * 在页面里取一张图（走浏览器的 cookie，所以登录墙后面的图也拿得到），回 base64。
+ * 逐张取而不是一次性取全部：十张题图拼成一条消息容易撞上协议/内存上限。
+ * @param {CdpConnection} connection 连接。
+ * @param {string} src 图片地址。
+ * @returns {Promise<{base64: string, mediaType: string, bytes: number}>} 图片数据。
+ */
+export async function fetchImage(connection, src) {
+  const expression = `(async () => {
+    const response = await fetch(${JSON.stringify(src)});
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    let binary = '';
+    for (let offset = 0; offset < bytes.length; offset += 8192) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(offset, offset + 8192));
+    }
+    return JSON.stringify({ base64: btoa(binary), mediaType: response.headers.get('content-type') || '' });
+  })()`
+  const result = await evaluateJson(connection, expression)
+  const base64 = String(result?.base64 ?? '')
+  if (base64 === '') throw new CdpError(`取图失败：${src}`)
+  return { base64, mediaType: String(result?.mediaType ?? ''), bytes: Math.floor((base64.length * 3) / 4) }
+}
+
+/**
  * 抓一页：地址、标题、正文、交互元素、iframe 数量。
  *
  * `maxChars` 是为了防止把一页几万字的站点整页塞进上下文——题面通常很短，
  * 太长的部分是导航和评论，反而会稀释推理。
  * @param {CdpConnection} connection 连接。
  * @param {{maxChars?: number, maxInteractive?: number}} [options] 上限。
- * @returns {Promise<{url: string, title: string, text: string, interactive: Array<Record<string, string>>, iframes: number, truncated: boolean}>} 页面快照。
+ * @returns {Promise<{url: string, title: string, text: string, interactive: Array<Record<string, string>>, images: Array<Record<string, any>>, iframes: number, truncated: boolean}>} 页面快照。
  */
 export async function readPage(connection, options = {}) {
   const maxChars = options.maxChars ?? 12000
@@ -287,6 +406,13 @@ export async function readPage(connection, options = {}) {
         selector: path(el),
       }))
       .filter((item) => item.text !== '' || item.href !== '');
+    const images = [...document.querySelectorAll('img')]
+      .filter((img) => {
+        const src = img.currentSrc || img.src || '';
+        return src !== '' && !/^data:/i.test(src) && img.naturalWidth >= 60;
+      })
+      .slice(0, 40)
+      .map((img) => ({ src: img.currentSrc || img.src, alt: img.alt || '', width: img.naturalWidth, height: img.naturalHeight }));
     return JSON.stringify({
       url: location.href,
       title: document.title,
@@ -294,6 +420,7 @@ export async function readPage(connection, options = {}) {
       truncated: body.length > ${maxChars},
       iframes: document.querySelectorAll('iframe').length,
       interactive,
+      images,
     });
   })()`
   return evaluateJson(connection, expression)

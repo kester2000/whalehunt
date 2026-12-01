@@ -18,6 +18,7 @@ import { dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
 
 import { readSection, renderIdeaPage, renderLedgerPage, renderPuzzlePage, setSection } from '../core/template.js'
+import { WhaleError } from '../core/errors.js'
 import { DEFAULT_TOKEN_FILE, loadTencentToken, TencentMcpClient } from './tencent-mcp.js'
 
 /**
@@ -535,6 +536,22 @@ export class TencentDocsBoard {
   }
 
   /**
+   * 把题图放进白板——**这个后端还没接**。
+   *
+   * 智能文档（smartcanvas）的图片要走上传输/专有 MDX 节点，和在线表格的
+   * `sheet.insert_image` 不是一回事；没实测过的写入路径不能假装成功，
+   * 否则人打开文档只会看到占位文字。当前用 `tencent-sheet` 后端。
+   * @returns {Promise<never>} 永远拒绝。
+   */
+  async insertPuzzleImages() {
+    throw new WhaleError(
+      'BOARD_UNAVAILABLE',
+      '腾讯文档（智能文档）后端还没接「把图片放进白板」：图片会变成一段没有人看得见的文字。'
+      + '要让人看见题图，把 board.backend 换成 tencent-sheet（在线表格）再放。',
+    )
+  }
+
+  /**
    * 重建答案册整页。
    * @param {{ledger: Record<string, any>, expected?: Array<Record<string, any>>, rounds?: Array<Record<string, any>>}} input 账本与应有清单。
    * @returns {Promise<{ref: string, version: string}>} 写入结果。
@@ -550,6 +567,17 @@ export class TencentDocsBoard {
    */
   async renderIdeas(input) {
     return this.write('ideas', renderIdeaPage(input.book))
+  }
+
+  /**
+   * 读题目总表里的分区（§4.5）。
+   *
+   * 智能文档后端没有"总表页签"这个概念（一题一页），分区目前只存在于题页头部；
+   * 这里明确返回空数组，而不是假装读到了——调用方会把"没读到分区"当成没分区。
+   * @returns {Promise<Array<{puzzleId: string, title: string, round: string, status: string}>>} 空行。
+   */
+  async readIndex() {
+    return []
   }
 }
 

@@ -24,7 +24,9 @@ test('随笔必须有范围与状态', () => {
   assert.throws(() => addIdea(createIdeaBook(), { scope: '', body: 'x' }), WhaleError)
   assert.throws(() => addIdea(createIdeaBook(), { scope: '#3', body: '' }), WhaleError)
   assert.throws(() => addIdea(createIdeaBook(), { scope: '#3', body: 'x', status: '乱写' }), WhaleError)
-  assert.throws(() => addIdea(createIdeaBook(), { scope: '看不懂', body: 'x' }), WhaleError)
+  // 题名做主键之后，"看不懂"这种非数字范围也是合法题名；纯数字但超范围的仍按题号拒绝。
+  assert.equal(addIdea(createIdeaBook(), { scope: '看不懂', body: 'x' }).idea.scope, '#看不懂')
+  assert.throws(() => addIdea(createIdeaBook(), { scope: '#1234', body: 'x' }), WhaleError)
 })
 
 test('派单筛选：本题+本区、生+验，死路另带；通用与自产默认不带', () => {

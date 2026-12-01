@@ -62,3 +62,91 @@
 ## 6. 备选：先用 DeepSeek 当推理模型
 
 若 GLM 一时不可用，可以把 `reasonerProvider`/`reasonerModel` 指向 `deepseek-account`：整条链路（派单 → 子会话 → 结构化结论 → 来源校验）立刻可验，DeepSeek 也识图。代价是 §7.1 的"两个模型"退化成同模型的两个角色。切换只改 Host 两行，代码不动。
+
+## 7. 怎么证明一次调用真的是 astra，而不是别的模型
+
+**这些只说明"我们要谁跑"，不是证据**：
+
+- profile 里的 `reasonerProvider` / `reasonerModel`；
+- `doctor.json` 的 `routes[...].ok`（启动时注册快照）；
+- 子会话的 `subagent/descriptor` / `request/header`（请求里的路由）；
+- 问模型"你是谁"——它只看到系统提示，且同一个权重可以挂不同名字。
+
+**看应答来源**（模型返回时写进消息里的 `source`）：
+
+```jsonc
+// session.v4.jsonl.zstd 里 type=assistant/message 的事件
+"source": {
+  "kind": "model",
+  "provider": "openai-codex",
+  "model": "gpt-6.2-astra",
+  "replayState": {
+    "response": {
+      "api": "openai-codex-responses",
+      "provider": "openai-codex",
+      "model": "gpt-6.2-astra",
+      "responseId": "resp_07d231fd..."
+    }
+  }
+}
+```
+
+现在 `node scripts/inspect-session.mjs <子会话id>` 会直接打出来：
+
+```
+路由      openai-codex/gpt-6.2-astra（请求）
+应答来源  openai-codex/gpt-6.2-astra
+API       openai-codex-responses，响应 id resp_07d231fd...
+```
+
+对照：同一套子会话路径跑 `deepseek-account/deepseek-flash` 时是
+`应答来源  deepseek-account/deepseek-flash`、`API 未记录`、`上下文窗 1048576`（astra 是 272000）。
+`--json` 里对应 `answeredBy` / `api` / `responseId` 三个字段。
+
+**判据强度**：
+
+- 最强（本地能拿到）：`responseId` 是 OpenAI Responses API 服务端生成的（`resp_` 前缀），
+  `api` 是 `openai-codex-responses`；DeepSeek 路由不会产出这两个。`source.model` 是响应对象里的 model 字段。
+- 次强：`contextWindow`（272000 vs 1048576）、错误文案（`Codex error: ...`）、
+  `subagent/descriptor` 与 `request/header` 的路由（说明请求确实发往这条路由）。
+- 不能单用：模型文风、延迟、token 数、"它答对了图"——多模态不是 astra 独有的。
+
+**边界（诚实）**：本地证据到"DSH 收到的响应标记为 `openai-codex/gpt-6.2-astra`、且来自
+OpenAI Responses API"为止。OpenAI 内部是否把这个别名映射到别的权重，只有官方后台/账单能证；
+ChatGPT 订阅后端不提供逐响应审计。要再硬一点，就对同一问题分别派 astra 和 deepseek，
+比较 `应答来源`、`contextWindow` 和 `responseId` 格式——两条路都能跑通时，来源字段才是有意义的对照。
+
+## 8. 一次派单的调用链（从工具到 astra）
+
+```
+whalehunt_dispatch（工具，src/tools/index.js）
+  → WhalehuntService.dispatch()（src/host/service.js）
+      组 Brief、查预算、把 文档:/草稿: 引用解析成正文
+  → createDshReasoner().dispatch()（src/host/reasoner.js）
+      buildPromptContent()：文字 + REPLY_CONTRACT + 原图 attachment 块
+      ctx.subagents.startActivation({
+        provider: 'spawn', label: 'whalehunt <题号>', delivery: 'parent',
+        prompt: [text, image...],
+        agentOptions: { provider: 'openai-codex', model: 'gpt-6.2-astra', reasoningEffort: 'max' },
+        outputSchema: REPLY_SCHEMA,
+        request: <同上>   // 兼容 0.2.1 / 0.2.2 两种形状
+      })
+  → DSH 子会话（preset=whalehunt，delegationDepth=1，continuable）
+  → llm-pi-ai：provider `openai-codex`，api `openai-codex-responses`，baseURL `https://chatgpt.com/backend-api`
+  → ChatGPT 订阅 OAuth（`.credentials.yaml` 的 `llm-pi-ai/openai-codex` 记录）
+  ← 响应流：reasoning 块 + tool-call structured_output(REPLY_SCHEMA)
+  ← started.result.structured
+  ← 渲染草稿（`#题号#vN`）、写白板、登记 source
+```
+
+要点：
+
+- **不是 CLI**：本机没装 `codex` 命令；也不是 `OPENAI_API_KEY` 的标准 OpenAI API。走的是订阅 OAuth +
+  ChatGPT 的 Codex 后端（api id `openai-codex-responses`），失败文案 `Codex error: ...` 就来自这层。
+- **不是一次 completion**：子会话是完整 agent（有工具、可续、`delegationDepth=1`），可能先看图/搜网页
+  再提交；max 推理下单次派单常见 1–3 分钟。
+- **模型声明在 profile**：`~/.dsh/profiles/desktop/cordis.patch.yml` 的
+  `llm-pi-ai.providers.openai-codex.models` 里手写 `api` / `baseURL` / `contextWindow` / `input` / efforts
+  ——内置目录没有 `gpt-6.2-astra`；改这里要重启 DSH。
+- **结果只认 `structured_output`**：普通文本或 `send_message` 父会话收不到（troubleshooting §17）。
+- **失败不自动重试**：`PI_AI_ERROR`（overloaded / WebSocket）见 troubleshooting §25。

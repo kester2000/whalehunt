@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -8,6 +8,8 @@ import { createBoard } from '../src/board/index.js'
 import { LocalBoard } from '../src/board/local.js'
 import { TencentDocsBoard } from '../src/board/tencent-docs.js'
 import { TencentSheetBoard } from '../src/board/tencent-sheet.js'
+
+const samplePng = await readFile(join(import.meta.dirname, '..', 'sample', 'no-time.png'))
 
 test('后端选择：默认 local；腾讯文档/腾讯表格可构造；不认识的后端要启动即报错', () => {
   const dir = 'C:/tmp/x'
@@ -115,6 +117,35 @@ function createFakeSheetMcp() {
           }
           return { error: '', cells, csv_data: '' }
         }
+        case 'sheet.set_dimension_size':
+          return { error: '' }
+        case 'sheet.insert_dimension': {
+          const sheet = sheets.get(args.sheet_id)
+          if (sheet === undefined) return { error: `没有页签 ${args.sheet_id}` }
+          const at = Number(args.index ?? 0)
+          const count = Number(args.count ?? 1)
+          const next = new Map()
+          for (const [row, cols] of sheet.cells) next.set(row >= at ? row + count : row, cols)
+          sheet.cells = next
+          return { error: '' }
+        }
+        case 'sheet.delete_dimension': {
+          const sheet = sheets.get(args.sheet_id)
+          if (sheet === undefined) return { error: `没有页签 ${args.sheet_id}` }
+          const at = Number(args.index ?? 0)
+          const count = Number(args.count ?? 1)
+          const next = new Map()
+          for (const [row, cols] of sheet.cells) {
+            if (row >= at && row < at + count) continue
+            next.set(row >= at + count ? row - count : row, cols)
+          }
+          sheet.cells = next
+          return { error: '' }
+        }
+        case 'upload_image':
+          return { error: '', image_id: 'image-1' }
+        case 'sheet.insert_image':
+          return { error: '' }
         default:
           throw new Error(`假表格 MCP 没有实现工具 ${name}`)
       }
@@ -134,9 +165,10 @@ function createFakeSheetMcp() {
  * @type {Array<{name: string, make: (dir: string) => Promise<Record<string, any>>}>}
  */
 const BACKENDS = [
-  { name: 'LocalBoard', make: async dir => new LocalBoard({ dir }) },
+  { name: 'LocalBoard', index: true, make: async dir => new LocalBoard({ dir }) },
   {
     name: 'TencentDocsBoard',
+    index: false,
     make: async dir => new TencentDocsBoard({
       mcp: createFakeMcp(),
       decode: text => text,
@@ -145,6 +177,7 @@ const BACKENDS = [
   },
   {
     name: 'TencentSheetBoard',
+    index: true,
     make: async dir => new TencentSheetBoard({
       mcp: createFakeSheetMcp(),
       registryPath: join(dir, 'tencent-sheet.json'),
@@ -192,6 +225,23 @@ for (const backend of BACKENDS) {
     }
   })
 
+  test(`${backend.name} 契约：风味文本（FT）单独成节，和题面分开读写`, async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'whalehunt-board-'))
+    try {
+      const board = await backend.make(dir)
+      await board.ensurePuzzlePage({ puzzleId: '#3', title: '倒影' })
+      await board.writePuzzleSection({ puzzleId: '#3', section: '题面', content: '正文：三段文字' })
+      await board.writePuzzleSection({ puzzleId: '#3', section: '风味文本', content: '据说倒影里藏着答案。' })
+      const ft = await board.readPuzzleSection({ puzzleId: '#3', section: '风味文本' })
+      assert.match(ft.content, /倒影里藏着答案/)
+      assert.doesNotMatch(ft.content, /正文：三段文字/)
+      const body = await board.readPuzzleSection({ puzzleId: '#3', section: '题面' })
+      assert.doesNotMatch(body.content, /倒影里藏着答案/, 'FT 不能混进题面')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   test(`${backend.name} 契约：不存在的页返回 null，不抛错`, async t => {
     const dir = await mkdtemp(join(tmpdir(), 'whalehunt-board-'))
     try {
@@ -229,6 +279,65 @@ for (const backend of BACKENDS) {
         () => board.writePuzzleSection({ puzzleId: '#404', section: '题面', content: 'x' }),
         /还不存在|not found/i,
       )
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test(`${backend.name} 契约：题名也能当主键（没有题号的比赛）`, async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'whalehunt-board-'))
+    try {
+      const board = await backend.make(dir)
+      const created = await board.ensurePuzzlePage({ puzzleId: '#彩色楼梯', title: '彩色楼梯' })
+      assert.equal(created.created, true)
+      await board.writePuzzleSection({ puzzleId: '#彩色楼梯', section: '题面', content: '七级台阶' })
+      const read = await board.readPuzzleSection({ puzzleId: '#彩色楼梯', section: '题面' })
+      assert.match(read.content, /七级台阶/)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test(`${backend.name} 契约：题目总表能回读（分区由人维护）`, async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'whalehunt-board-'))
+    try {
+      const board = await backend.make(dir)
+      await board.ensurePuzzlePage({ puzzleId: '#彩色楼梯', title: '彩色楼梯', round: '第2区' })
+      const rows = await board.readIndex()
+      assert.ok(Array.isArray(rows), 'readIndex 必须返回数组')
+      if (backend.index === true) {
+        assert.equal(rows.length, 1)
+        assert.equal(rows[0].puzzleId, '#彩色楼梯')
+        assert.equal(rows[0].title, '彩色楼梯')
+        assert.equal(rows[0].round, '第2区')
+      } else {
+        assert.deepEqual(rows, [], `${backend.name} 没有总表概念，应当明确返回空`)
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test(`${backend.name} 契约：题图要么真的放进白板，要么明确拒绝`, async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'whalehunt-board-'))
+    try {
+      const board = await backend.make(dir)
+      await board.ensurePuzzlePage({ puzzleId: '#3', title: '倒影' })
+      const images = [{ name: 'shot-01', data: samplePng, mediaType: 'image/png', width: 640, height: 360 }]
+      if (backend.name === 'TencentDocsBoard') {
+        await assert.rejects(
+          () => board.insertPuzzleImages({ puzzleId: '#3', images }),
+          /还没接/,
+          '智能文档后端的图片路径没实测过，必须明确拒绝而不是写一段没人看得见的文字',
+        )
+        return
+      }
+      const result = await board.insertPuzzleImages({ puzzleId: '#3', images })
+      assert.equal(result.inserted, 1)
+      assert.deepEqual(result.failed, [])
+      const page = await board.read('p3')
+      assert.match(page, /题面图/)
+      assert.match(page, /shot-01/)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

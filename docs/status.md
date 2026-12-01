@@ -22,6 +22,9 @@
 | §5.4 收尾沉淀 | 🟡 只有「收尾」节与随笔升格，skill 提案流程未做 | — |
 | §4.3 agent 层 | `src/preset/` + `src/tools/` | profile 里 `preset-whalehunt` 行 active |
 | §4.4 / D13 浏览器取题 | `src/browser/cdp.js` + `src/browser/index.js` + `whalehunt_browse` | `test/browser.test.js`（协议层用假传输，不需要 Chrome） |
+| §4.5 指令层（D27–D31） | `src/core/command.js` + `src/core/puzzle-key.js` + `src/host/{tenants,commands}.js` + `src/qq/index.js` | `test/command.test.js` + `test/tenant.test.js`（闸门/配置回显/题名主键/审批指令/预算提示） |
+| §4.5 每群租户（D28） | `src/host/tenants.js`（`groups/<群id指纹>/`） | `test/tenant.test.js`（隔离、重启恢复、服务代理不写错表） |
+| §4.5 分区由人维护（D29） | 白板 `readIndex()` + 「题目总表」分区列 + `service.applyIndexRounds` | `test/board-contract.test.js`（三后端契约）+ `test/tenant.test.js` |
 
 ## 2. 明确的偏差（不是遗漏，是有意的）
 
@@ -413,6 +416,12 @@ Cordis 在未声明 inject 时，**读 `ctx.attachments` 会抛错**，不是返
 | 审批 | 群里回「过/驳回」仍由 `handleInbound` 直接落账，不叫醒 agent |
 | 兜底 | `sessionController` 不可用 / 建会话失败 → 退回"只回声明"，原因写进 `qq-runtime.json.agentError` |
 
+> **2026-12-02 00:0x 更正（本表写错了两处，已修，见 §5.21）**：
+> 1. 公开服务上没有 `createSession`——那是内部 `ApiSessionAgentController` 的方法；
+>    `ctx.sessionController` 的公开接口是 `create()` + `resolveAgent()`。
+> 2. 会话建出来**不属于任何 Workspace**，本地 GUI 侧栏看不到；要让"QQ 唤起的会话"
+>    在本地可见，必须 `workspaceRegistry.resolveByPath(cwd)?.attachSession(id)`。
+
 `qq-runtime.json` 新增 `agentReady / agentSessionId / lastWakeAt / lastAgentTurnAt / agentError`，
 排查时一眼能看出"主循环起没起来、消息有没有喂进去、回合有没有跑完"。
 
@@ -428,3 +437,301 @@ Cordis 在未声明 inject 时，**读 `ctx.attachments` 会抛错**，不是返
 4. **语料层（P3）**：先出数据源清单（U7），再建 2~3 个库。
 6. **阈值校准（U6）**：一局真实比赛后调 `whalehunt-host.config.policy`。
 
+
+
+### 5.19 浏览器取题改用 Edge（2026-12-01 23:5x）
+
+本机只有 Edge（158），实测 CDP 完全可用：probe / open / read / click / screenshot 对着真浏览器跑通，**不用装 Chrome**。
+
+- 起法：`node scripts/edge-cdp.mjs`（`--url` 顺手开页、`--clone` 搬登录态、`--stop` 只关调试实例；本机执行策略禁跑 .ps1，所以是 .mjs）。
+- **必须专用 profile**：Edge/Chrome 从 136 起对默认 profile 忽略 `--remote-debugging-port`，而开着的浏览器会把新命令并给旧进程。所以固定 `%LOCALAPPDATA%\whalehunt\edge-profile`，第一次进去登录一次，之后一直记得。
+- 顺手补了两个会静默拿错内容的洞：`open` 原来按"列表第一个页面"连，会读到上一个前台页（实测返回 about:blank）；新标签页导航前会短暂停在 about:blank，`waitForLoad` 因此加 `notBlank`。`click` 现在等跳转完再回地址。
+- 测试：新增 2 条（认领新开标签页 / about:blank 不算加载完），`node --test` 131 项全绿；doctor 的「浏览器调试端口 9222」转绿（19/20，剩 QQ 凭据）。
+
+### 5.20 QQ 指令层重设计 + 每群租户（2026-12-01 23:4x–24:0x）
+
+按「重新设计 QQ 相关指令」的要求重做了入站这一层，设计结论写进设计书 §4.5（D27–D31）。
+
+| 件事 | 落点 | 证据 |
+|---|---|---|
+| 指令解析（斜杠+中文动词、题名最长匹配、帮助/闸门文案） | `src/core/command.js` | `test/command.test.js`（18 项） |
+| 题名当主键（`#彩色楼梯`），数字题号仍合法；页签 31 字符截断防撞、同名加 `-2` | `src/core/puzzle-key.js` + `src/core/puzzle-id.js` | `test/command.test.js`、`test/answer-puzzle.test.js` |
+| 每群一套目录与状态（`groups/<群id指纹>/`），配置落 `config.json` 并留变更记录 | `src/host/tenants.js` | `test/tenant.test.js`（隔离/重启恢复/服务代理不写错表） |
+| 指令执行体：确定性指令代码直接干，`/新题` `/推理` 转成写死步骤的任务给主循环 | `src/host/commands.js` | `test/tenant.test.js` |
+| 白板加 `readIndex()` + 「题目总表」补分区列（人在表里填，机器只读） | `src/board/{local,tencent-sheet,tencent-docs}.js` | `test/board-contract.test.js`（三后端契约） |
+| 通道接线：闸门 → 指令/审批/自由文本三条路；主循环回合串行、按群发回执 | `src/qq/index.js` | `test/qq.test.js`（协议与回执合成不变） |
+
+**没验证的三件事**（都要真群/真表）：
+
+1. 真群里 `/配置` 一张**人建的**在线表格，机器人用同一个腾讯账号能不能直接写（同账号理论上有 `docs:write`，但"别人的文件"是否受 MCP 权限限制没实测）。
+2. 两个群**同时**说话时的租户切换——现在靠"主循环回合全局串行 + 回合结束清 current"保证，没有并发实测。
+3. `/新题` 的抓题名在真实比赛站点上的命中率（登录墙/iframe/纯图题都会退回"让人补题名"）。
+
+**要生效还得重启一次 DSH**（Host 行改成了租户表 + 服务代理，插件在进程启动时加载）。
+- **生效要重启 DSH**：插件在启动时加载，junction 指向仓库但不会热更新。
+
+### 5.21 「QQ 唤起的会话本地看不到」：三处接错，已修（2026-12-02 00:1x）
+
+**现象**：真群里 @ 鲸寻，机器人回「主循环没起来」；`qq-runtime.json` 里
+`agentReady: false`、`agentError: "没有 sessionController 服务：QQ 只做通道，不唤醒主循环"`。
+本地 GUI 的会话列表里也从来不会出现 QQ 会话。
+
+**三处接错**（按严重程度）：
+
+| # | 接错的地方 | 实际契约 | 后果 |
+|---|---|---|---|
+| 1 | 调 `ctx.sessionController.createSession({agentPreset, cwd})` | `ctx.sessionController` 的公开方法是 **`create(request)` + `resolveAgent(sessionId)`**；`createSession` 是内部 `ApiSessionAgentController` 的方法，服务对象上没有 | 桥永远起不来（`typeof createSession !== 'function'`），消息只回一声「主循环没起来」 |
+| 2 | 建完会话就完事 | 会话不属于任何 Workspace；DSH 自己的定时任务/聊天导入都用 `workspaceRegistry.resolveByPath(cwd)` + `workspace.attachSession(sessionId)` 把它挂进侧栏 | 就算主循环跑起来，本地 GUI 侧栏也看不到这个会话（这就是"看不到执行过程"的那一层） |
+| 3 | `agent.followup({content, source})` | `followup` 收的是完整 `UserMessage`：`{ id, role:'user', content, source }`；DSH 用 `createUserMessage()` 造（`@deepseek-ai/dsh-llm` 的导出，鲸寻这个外部包 import 不到） | 缺 `id` 时收件箱去重会撞在同一个 `undefined` 上，第二条消息直接报 already pending |
+
+**修法**（`src/qq/index.js`）：
+
+- `setupAgentBridge` 改成 `controller.create({ sessionId?, cwd, agentPreset })` → `controller.resolveAgent(sessionId)`；
+  旧 id 的目录对不上时（`session/conflict`）丢 id 重建一次，不让桥永远卡死。
+- 建完调 `attachSessionToWorkspace()`：`workspaceRegistry.resolveByPath(cwd)?.attachSession(sessionId)`
+  ——**这一步就是「本地能不能看见」的开关**；挂不上不影响 QQ，但原因写进 `runtime.agentVisibilityError`。
+- `nameSession()`：侧栏里把会话命名成 `QQ · <群指纹8位>`，一眼能找到。
+- 新增 `buildUserMessage(content)`：自己按契约填 `id/role/source`（`source.kind:'user'`——QQ 群消息是人发的）。
+- `qq-runtime.json` 新增 `agentVisibleInGui / agentVisibilityError`：以后排查"看不看得见"不用猜。
+
+**测试**：`node --test` 174 项全绿；新增 5 条（UserMessage 形状、建会话+挂 Workspace+回合终稿回群、
+按 `qq-session.json` 续接、`session/conflict` 重建、没有 sessionController 时明确降级）。
+
+**待验证（必须重启 DSH 之后）**：
+
+1. 群里 @ 鲸寻 → `qq-runtime.json` 应出现 `agentReady: true`、`agentVisibleInGui: true`、`agentSessionId`。
+2. 本地 GUI 的 **whalehunt 工作区**侧栏应出现 `QQ · <群指纹>` 会话；点进去能实时看到工具调用与中间输出
+   （GUI 对会话是 `follow+live`，不是回放）。
+3. 回合结束群里收到最终文本；`lastWakeAt / lastAgentTurnAt` 都有时间戳。
+
+**已知边界**：本地打开 QQ 会话只能**看**。现在编排层靠"当前租户"指针（`registry.setCurrent`）把工具调用落到
+本群的表上，而它只在 QQ 回合期间有值；`currentService()` 会退到"唯一的已配置群"，所以**只有一个群时**
+在 GUI 里发言也大概率能落对表，**多个群时会拒绝**（宁可不动，也不猜）。要让"看+说"都稳，得把租户解析改成
+按会话 id（`groupOfSession`）而不是全局 current——下一件事。
+
+### 5.22 浏览器默认走本地 Edge：端点不通就自己拉起（2026-12-02 00:3x）
+
+**现象**：`/新题` 里 `whalehunt_browse` 直接回「连不上 http://127.0.0.1:9222：fetch failed」。
+上一轮手工起的调试实例早没了（DSH 重启/窗口关掉），而工具只会**接管**、不会自己起——于是每次重启后
+第一次取题都要先手工跑一遍脚本。人要求：把本机 Edge 这件事写进**默认项目配置**，别再手工准备。
+
+**改动**：
+
+| 件事 | 落点 |
+|---|---|
+| 拉起逻辑：找 Edge（再找 Chrome）、专用 profile、等端点通、并发只起一个、失败报清路径 | `src/browser/launch.js` |
+| 端口接线：连不上 → `ensure()` → 重试**一次**；`probe` 会回「已自动拉起本地浏览器」 | `src/browser/index.js` |
+| **默认项目配置**（仓库层，不用动 profile）：`whalehunt-browser.launch` | `cordis.patch.yml` |
+| 打开页面后等正文稳定：`open` 不再把「正在加载题目详情…」当题面 | `src/browser/cdp.js`（`waitForTextStable`）+ `src/browser/index.js` |
+
+**关键约定**：
+
+- 端点**已经通**（你手动起的 Chrome/Edge、或脚本起的实例）→ 一个实例都不起，照旧接管；
+- 专用 profile 与 `scripts/edge-cdp.mjs` 是**同一个目录**（`%LOCALAPPDATA%\whalehunt\edge-profile`），
+  登录态不重做；`executable` / `profileDir` 留空＝自动探测 / 默认目录；
+- 起不来必须报出**可执行文件 + profile + 等了多久**，不让人猜（R8 的口径）；拉起失败时原错误与拉起原因
+  两句话都留在工具输出里；
+- `open` 先等 `load` 再等"正文长度连续两次采样不变"（上限 4s，超时照读不报错）。
+
+**顺带修掉的一个坑（同一条链路上，实测）**：heptadec 的题面是 SPA，`readyState === 'complete'` 之后才用
+XHR 填内容。`open` 原来等到 complete 就读，返回的是 `…正在加载题目详情…`（99 字）；几百毫秒后同一页是
+**929 字**的真题面。`/新题` 要是照旧写，会把"正在加载…"抄进题面页——比报错更危险。现在实测
+`open` 用 **1043ms** 返回 929 字，占位文字不再出现。
+
+**测试**：`node --test` **192 项全绿**，新增 18 条（路径展开 / 候选顺序 / 配置归一 / 拉起参数 /
+已通不起 / 并发只一次 / 找不到浏览器 / 超时报路径 / spawn 报错立刻收手 / 端口重试一次 / 重试仍失败停手 /
+无 launch 时行为不变 / 无 urlIncludes 时跳过 about:blank / 正文稳定后才算打开 / 正文一直变不无限等）。
+
+**实测（本机）**：`createLauncher.ensure()` 冷起 Edge 158 用时 **416ms**，`/json/version` 通、
+`/json/list` 一个 `about:blank` 页；拉起的进程是 detached，命令退出后还在。
+
+**要生效还得重启一次 DSH**：改的是插件代码（模块在进程启动时加载）。重启前当前进程里
+`whalehunt_browse` 仍只接管——这一轮已经用新代码把 9222 起起来了，所以现在能用；
+重启之后连"手工起"这一步也省掉。
+
+### 5.23 题页签用题目名，不再叫 `#1`（2026-12-02 00:4x）
+
+**要求**（使用者原话）：「创建的页签的名字用题目名」。现场：群里建的第一道题在表格里是一个叫 `#1`
+的页签，人认不出是哪道题；人随后把它删了、自己建了 `模板` 页签。
+
+**改动**：
+
+| 件事 | 落点 |
+|---|---|
+| 题名 → 页签名：不带 `#`、≤31 字截断 + `~哈希`、同名 `-2/-3`、非法字符换 `_` | `src/core/puzzle-key.js` `tabTitleOf` |
+| 建页用题名；老的 `#键` 页签第一次被读到就 `sheet.rename_sheet` 迁名（迁不动就留老名） | `src/board/tencent-sheet.js` `tabNameFor` / `renameTab` |
+| 主键 → 页签名 的对应关系落注册表 `tencent-sheet.json` 的 `pages`（跨重启） | 同上 `loadRegistry/saveRegistry` |
+| 线上页签对账：人手工删/改页签时清掉死 sheetId，不再报「没有页签」 | 同上 `reconcileTabs`（每个进程一次） |
+| **ref 不变**：`文档:#3` 仍钉在主键上 | 改名不影响绑定、派单材料、`pageRef` |
+
+**为什么 ref 不跟着改**：`pageRef` 写进了 `state.json` 的绑定，派单材料里也写 `文档:#题名/题面`；
+页签名是给人看的，主键是内部身份——两者分开，改名才不会把历史和材料弄断。
+
+**口径**：
+
+- 题名是「未命名」或空 → 退回老式 `#键`（没有题名时不必硬造一个）；
+- 总表第一列写**主键**（不是页签名），分区回填仍按主键匹配绑定；
+- 改名失败（没权限/接口变动/同名）不算错：留在老名字上继续读写，注册表记住，不反复重试。
+
+**测试**：`node --test` **200 项全绿**，新增 8 条（题名/未命名/长名/同名/非法字符、建页用题名、
+老页签迁移、未命名→题名升级、改名失败不挡读、手工删页签后死 id 清理）。
+
+**实测（真表）**：建临时页签 → `sheet.rename_sheet` 改成中文题名 → `sheet.delete_sheet` 删除，
+全链路通；注册表 `pages`/`tabs` 跟着更新。
+
+### 5.24 题页加「风味文本」（FT）节（2026-12-02 00:5x）
+
+**要求**：使用者建了个 `模板` 页签（`题目：` / `FT：`），并说明 **FT = 风味文本**（flavor text）。
+
+**背景（查过资料，不是猜）**：puzzlehunt 的题通常**不给解法说明**，能当提示的只有标题、所属分区和
+风味文本——[Wikipedia「Puzzle hunt」](https://en.wikipedia.org/wiki/Puzzle_hunt)：*the puzzle's title and its
+"flavor text" will often hint at how to solve it*；[「Flavor text」](https://en.wikipedia.org/wiki/Flavor_text)
+条目更直接：风味文本是*"a blurb describing or offering clues to a puzzle… often provides crucial hints at
+the approach to take"*。所以它和正文是**两类东西**，混在一个「题面」节里会让人（和模型）漏掉提示。
+
+**改动**：
+
+| 件事 | 落点 |
+|---|---|
+| 新增 `风味文本` 节，排在「题面」之前（先 FT 再正文，符合题面阅读顺序） | `src/core/template.js` `PUZZLE_SECTIONS` / `SECTION_POLICY`（免审）/ `emptySectionHint` |
+| `/新题` 步骤：正文写「题面」，FT 单独写「风味文本」；分不清就都进题面并在回执里说明 | `src/host/commands.js` `buildNewPuzzleTask` |
+| 工具面（可用节/免审范围）与人格同步 | `src/tools/index.js`、`src/preset/persona.js` |
+| 设计书 §8.1 模板与 §8.4 素材节 | `鲸寻-puzzlehunt助手-设计.md` |
+| 契约测试：三个后端都验「FT 单独成节、不混进题面」 | `test/board-contract.test.js` |
+
+**顺带修了「题名」的来源**：`/新题` 以前只说「从页面标题抓」，但 SPA 站的 `<title>` 常常是赛事名
+（heptadec 那页 title 就是「17」）。现在补一句：标题只是站点名/赛事名时，从正文里找真正的题目名
+（通常是风味文本前那行大标题）——和 5.23「页签用题名」是同一件事的两头。
+
+**测试**：`node --test` **204 项全绿**（新增 4 条：`风味文本` 可写/免审/与题面分开（三后端各一）、
+骨架升级只补缺行不覆盖已有内容）。
+
+**存量页**：这一版之前建好的题页没有 `风味文本` 节。同类题下次走到 `ensurePuzzlePage`
+（`/新题` 或 `whalehunt_new_puzzle`）会**只补缺的行**，不整页重写——不会为了加一节把「人的思路」
+「草稿区」里已有的东西抹掉（`TencentSheetBoard.ensurePuzzlePage` 的 patch 分支；契约测试钉住）。
+
+### 5.25 题图不能只放附件名：真图进表格（2026-12-02 01:0x）
+
+> 2026-12-02 01:3x 布局又按使用者要求改了一次（题面一行一段、题面图紧跟题面、顶部信息收口），
+> 见 §5.27。本节里说的「页末」是当时的现场，现在的块位置以 §5.27 为准。
+
+**使用者原话**：「按现在的方式去放截取信息，人类根本无法读其中的图片」。
+
+**现场**：`#欢迎来到互联网` 的题页里，题面末尾写着 `附件:ccbc17-welcome-01 …` 和十条
+`static.cipherpuzzles.com` 的 URL，**表格里一张图都没有**。附件名是派单用的内部引用，URL 只是字符串；
+人打开表看到的是两段读不懂的文字。
+
+**原因**：`/新题` 只走 `whalehunt_write_section`——图片那一步是"下载并登记成附件"，
+没有任何一步把图放进表格。而表格插图接口默认按单元格等比缩放：实测 970×933 的题图
+落在默认单元格里只有 **61×37**（等于没有放）。
+
+| 件事 | 落点 |
+|---|---|
+| 附件名 → 本地路径登记（浏览器取图 / QQ 入站图 / `whalehunt_attach_image` 都记） | `src/host/reasoner.js` + `src/browser/index.js` + `src/qq/index.js` |
+| 读图片像素尺寸（不装图像库：PNG/JPEG/GIF/WebP/BMP 文件头） | `src/core/image-size.js` |
+| 表格白板插题图：内容列撑到 1000px、按像素定行高、一行一张、A 列写「图 N」、同名去重；图片登记另写 `tencent-sheet-images.json`（老进程重写主注册表也不丢） | `src/board/tencent-sheet.js` `insertPuzzleImages` |
+| 本地白板：拷进 `board/images/...` + Markdown 图片；智能文档后端**明确拒绝**（路径没实测过，不假装成功） | `src/board/local.js`、`src/board/tencent-docs.js` |
+| 新工具 `whalehunt_board_images`（收 `附件:名` 或本地绝对路径） | `src/tools/index.js` |
+| `/新题` 步骤加「把题图真正放进白板」；题面只写文字 | `src/host/commands.js` |
+| 人格与题面占位提示改成「图放进白板才算记录」；写题面时出现 `附件:`/URL 会当面警告 | `src/preset/persona.js`、`src/core/template.js`、`src/tools/index.js` |
+
+**实测（真表 `DRXFwVmdMWUZOZWRi`）**：
+
+- 存量 `#欢迎来到互联网` 已修好：题面清掉附件名与 URL（788 字纯正文），10 张原图按页面顺序
+  插在页末「题面图」块（标题在第 20 行，图在 22–40 行，每张一行 + 一条空行）。
+- 导出 xlsx 核对：**10 个图片锚点**，显示尺寸 945×909 / 753×847 / 666×496 / 753×654 / 866×620 /
+  944×594 / 737×540 / 945×647 / 758×683 / 945×572；原图以 **970×933 等原始分辨率**存进 `media/`。
+- 列 B 宽 134.95 字符（请求 1000px）。宽图被压到 945px（约 2.5%，因为列宽按字符折算后有效宽 ~945px），
+  高的图保持原尺寸；这个比例下题面小字可读，图本身也是原分辨率（点开可看大图）。
+
+**测试**：`node --test` **224 项全绿**（新增 20 条：图片尺寸 6、表格题图 6、三后端图片契约 3、附件名→路径 2、工具端 3）。
+
+**要生效得重启 DSH**：`whalehunt_board_images` 是新工具，插件在进程启动时加载；
+重启前群里 `/新题` 仍只会写附件名。**存量表已经修好，不依赖重启。**
+
+**边界**：
+
+- 同一个附件名只放一次（重试/补图不会叠）；要换图就换名。
+- 图块在页末，不覆盖正文；列 B 会变成 1000px（宽屏更舒服，窄屏要横向滚一点）。
+- `tencent-docs`（智能文档）后端没接图片：会明确报错，不写一段没人看得见的文字。
+- 截图同样能放：`whalehunt_browse action=screenshot` → `whalehunt_board_images`。
+
+### 5.27 题页改成"题目内容是主体"：题面一行一段（2026-12-02 01:3x，**已定稿**）
+
+**使用者原话**：「题面也读到了10段文字，应该按行列到不同行里。题目内容应该才是表格主体，上面那些信息大概列一下就行，甚至不重要的都应该删掉」。
+确认后的口径：**以后新题都按这个格式**（2026-12-02 01:3x「没问题，留档，以后都按这个格式」）。
+
+**改法**（只动表格后端；本地/智能文档后端仍是旧骨架）：
+
+| 件事 | 之前 | 现在 |
+|---|---|---|
+| 顶部信息 | 表头 + 8 行元信息（题号/题名/类型/分区/链接/来源/难度/状态）+ C 列时间戳 | **题名 / 链接 / 状态** 三行；分区有证据才多一行；表头和 C 列全删 |
+| 题面 | 十段挤在 B 列一个单元格里 | **一行一段**，A 列写 1..10；`writePuzzleSection('题面')` 自动拆行，不够插行、多了删行 |
+| 题面图 | 页末，排在所有工作区后面 | **紧跟题面**；图块后面的工作区整体下移，图片登记随插/删行平移 |
+| 节顺序 | 风味文本 → 题面 → 人的思路 → … → 收尾（图在最后） | 风味文本 → 题面（多行）→ 题面图 → 人的思路 → … → 收尾 |
+| 写入时间戳 | 每节 C 列写「写入：…」 | 不写（`state.json` 里仍有 `updatedAt/pageVersion`，表是给人读的） |
+
+**实测**：`#欢迎来到互联网` 已按新布局重建（旧页签先快照到 `%TEMP%/wh-old-page.json` 再删、同名重开）：
+题面 10 段各占一行（A 列 1–10），题面图在第 16 行，10 张图在第 17–35 行，工作区从第 37 行开始；
+导出 xlsx 核对：10 个图片锚点仍在（16/18/…/34，尺寸 945×909 等），列 B 宽 1000px，原图原分辨率。
+草稿区里 1:10 那单派单记录也一起搬过去了，没有丢。
+
+**图片没有强行和十段一一对齐**：原页面是 `<ul>` 十段 + 另一个包含 10 张 `<img>` 的块（不是"一段配一图"的交错排版），
+没有证据证明第 N 段就对应第 N 张图。所以按页面顺序整块放在题面下面；要配对得先确认关系，不能猜。
+
+**测试**：新增 3 条布局/格式测试（题面分行、行数变化时图片块平移、格式定稿的行序断言）；`node --test` **227 项全绿**。
+
+**生效**：新代码要重启 DSH 后才用于下一次 `/新题`；现有表已经重建好了，不依赖重启。
+
+> ⚠️ **页签 id 换了**：重建时旧页签删除、同名新建（`TU5y80` → `SfoChe`）。
+> 运行中的 DSH 进程在启动时缓存了旧 id，**重启前群里再读写这道题会报「没有页签」**；
+> 重启后自动对账到新 id（这也和新工具需要重启一致）。表本身没有坏，人打开看不受影响。
+
+### 5.26 推理路由 astra 可用性系统自检（2026-12-02 01:06–01:12）
+
+**要回答的问题**：`gpt-6.2-astra` 是不是"注册上了但根本用不了"。
+
+**结论**：**能用**——路由、凭据、原图、结构化产出、白板回写全通；但订阅后端当前处于高峰，
+**约一半请求会立刻失败**（`PI_AI_ERROR`：`Codex error: Our servers are currently overloaded…`，
+另有一次 `WebSocket error`），**失败后重试通常就过**。这是上游容量/传输，不是本机配置。
+
+**分层证据**（本进程 00:51:44 启动）：
+
+| 层 | 怎么测 | 结果 | 证据 |
+|---|---|---|---|
+| 路由注册 | 实时 `list_subagent_models(openai-codex)` + 启动自检 `doctor.json` | ✅ | 注册了 `gpt-6.2-astra`；`input=text+image`；effort `off…max` |
+| 凭据 | `.credentials.yaml` 的 OAuth grant | ✅ | `llm-pi-ai/openai-codex`，expires `2026-12-05 14:39:59 +08`；失败是 5xx 不是 401，说明鉴权已过 |
+| 文本调用 | 子会话发固定一行 | ✅ | `f70b1af6`：入 8925 / 出 147 token，`turn/end completed`，原样回 `ASTRA-RETRY-7391` |
+| 原图直发 | 派单带 `附件:ccbc17-welcome-01` | ✅ | `069bd9ee`：请求里 **2 个图像块**（`sha256:cc5ab8…`，970×933），`contextWindow=272000`；模型**没调 `read_image`**，直接逐字复述了图上的三行文字、红字 1–10 的位置与空格结构 |
+| 派单闭环 | `whalehunt_dispatch` → 草稿 | ✅ | 结构化 JSON 完整捕获；`#欢迎来到互联网#v1` 已渲染进表格「草稿区」；`source.kind=model`、`provider=openai-codex`、`model=gpt-6.2-astra`（响应元数据，不是配置推断） |
+| 对照 | 同一条子会话路径换 `deepseek-account/deepseek-flash` | ✅ | `bcb8f717` 正常完成——派单机制本身没坏 |
+
+**以后自己复验**：`node scripts/inspect-session.mjs <子会话id>` 现在会多打三行
+「路由（请求）/ 应答来源 / API + 响应 id」；判据强弱与边界见 [models.md §7](models.md)。
+
+**稳定性（同一窗口 7 次模型调用）**：
+
+| 时间 | 子会话 | 结果 |
+|---|---|---|
+| 01:06:51 | `f6f6e83d` | ❌ overloaded |
+| 01:07:18 | `f70b1af6` | ✅ |
+| 01:08:30–01:10:30 | `069bd9ee`（派单带图，约 2 分钟） | ✅ |
+| 01:10:58 | `39eda329` | ✅ |
+| 01:11:14 | `15bab067` | ❌ overloaded |
+| 01:11:26 | `eb77f54d` | ❌ `WebSocket error` |
+| 01:11:49 | `7470866d` | ✅ |
+
+→ **4 成 3 败**；失败都在第一次请求就返回，重试能过。与 00:18 的三次全 5xx 是同一种上游错误
+（`3d8fb927` 已经发出请求、看图跑了 4 步才断；`d079d750`、`15e4f7dd` 首请求即失败）。
+
+**顺手抓到的缺口**：
+
+1. **派单失败时工具仍回「已派单」**，草稿是「（子会话没有返回文本…）」占位。修法：reasoner 对
+   `turn/end` 的 error 做 1–2 次重试；仍失败就抛 `REASONER_FAILED`，不要落"白跑"草稿（改
+   `src/host/reasoner.js`，要重启）。当前口径：**看到"白跑"草稿就重派一单，不要改配置**。
+2. **`toDispatchReply` 的 `tokens: 0` 是写死的**：本单真实用量 12163/3118，state 的 `budget.tokens`
+   仍是 0，token 阈值因此是瞎的。
+3. `doctor-env` 的「派单路由已注册」读启动快照 `doctor.json`，不是实时；实时要用 `list_subagent_models`。
+
+**怎么用**：现在能派单；命中 5xx 就重派，不用改配置、不用重启。OAuth grant 12-05 到期，
+到点后如果变成 401（不是 5xx）再重新灌一次登录态。

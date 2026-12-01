@@ -98,17 +98,19 @@ function realKeys() {
 function collect() {
   const files = new Map()
   if (mode === 'tracked') {
-    const list = execFileSync('git', ['ls-files'], { encoding: 'utf8', cwd: repo }).split('\n').filter(Boolean)
+    // `-z`：路径按原样给（不转义）。否则中文文件名会被 git 输出成 "\351..." 的引号形式，
+    // 再喂回 `git show :<path>` 就报 unknown revision——设计书文件名就是中文的。
+    const list = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8', cwd: repo }).split('\0').filter(Boolean)
     for (const path of list) files.set(path, safeRead(path))
   } else if (mode === 'staged') {
-    const list = execFileSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACMR'], { encoding: 'utf8', cwd: repo })
-      .split('\n').filter(Boolean)
+    const list = execFileSync('git', ['diff', '--cached', '--name-only', '-z', '--diff-filter=ACMR'], { encoding: 'utf8', cwd: repo })
+      .split('\0').filter(Boolean)
     for (const path of list) {
       // 暂存区的内容才是"将要进库"的那一份，不能读工作区。
       files.set(path, execFileSync('git', ['show', `:${path}`], { encoding: 'utf8', cwd: repo, maxBuffer: 32 * 1024 * 1024 }))
     }
   } else {
-    const list = execFileSync('git', ['rev-list', '--objects', '--all'], { encoding: 'utf8', cwd: repo })
+    const list = execFileSync('git', ['-c', 'core.quotepath=false', 'rev-list', '--objects', '--all'], { encoding: 'utf8', cwd: repo })
       .split('\n').filter(Boolean)
     for (const line of list) {
       const [sha, ...rest] = line.split(' ')

@@ -26,6 +26,7 @@
   "scripts": {
     "test": "node --test",
     "p0": "node scripts/p0/run.mjs",
+    "browser:edge": "node scripts/edge-cdp.mjs",
     "doctor:env": "node scripts/doctor-env.mjs",
     "tencent:oauth": "node scripts/tencent-oauth.mjs",
     "check:secrets": "node scripts/check-secrets.mjs",

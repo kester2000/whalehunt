@@ -32,7 +32,7 @@ node --test                              # 全绿再往下（当前 95 项）
 > **路径因机器而异**：`link:` 后面的绝对路径要指向你这台机器的克隆位置。
 > 装完**必须完整退出 DSH 再启动**（见第 5 步的"重启不等于重启"）。
 
-验收：重启后新开会话，选「鲸寻」preset，工具面应有 **18 个** `whalehunt_*` 工具。
+验收：重启后新开会话，选「鲸寻」preset，工具面应有 **19 个** `whalehunt_*` 工具。
 
 ## 3. 合并 profile 补丁
 
@@ -84,12 +84,24 @@ node scripts/p0/run.mjs            # 期望：4 通过 / 2 阻塞 / 2 待验
 
 ## 7. 可选：浏览器取题（CDP）
 
+任何 Chromium 都行（**Edge 已实测**，不用装 Chrome）。**默认不用手工起**：仓库 `cordis.patch.yml` 里
+`whalehunt-browser.launch.enabled: true`，`whalehunt_browse` 发现 9222 不通会自己拉起本地 Edge
+（找不到 Edge 再找 Chrome），用的是与脚本共用的专用 profile，登录态不用重做。手工控制仍用脚本：
+
 ```powershell
-# 关掉所有 Chrome 窗口后：
-& "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222
+node scripts/edge-cdp.mjs                       # 先起调试实例（想先登录、或自动拉起失败时用）
+node scripts/edge-cdp.mjs --url <题目地址>       # 顺手打开题目
+node scripts/edge-cdp.mjs --clone               # 首次创建 profile 时搬主 Edge 的登录态
+node scripts/edge-cdp.mjs --stop                # 关掉这个调试实例（不碰你自己开的 Edge）
 ```
 
-验收：`node scripts/p0/run.mjs` 第 7 项转绿；`whalehunt_browse` 能 `probe`。
+为什么是专用 profile：Edge/Chrome 从 136 起对**默认 profile** 一律忽略 `--remote-debugging-port`，
+而已经开着的浏览器会把新命令并给旧进程。所以固定用 `%LOCALAPPDATA%\whalehunt\edge-profile`，
+第一次进去登录一次题目站，之后一直记得。要换浏览器或换目录，改 `whalehunt-browser.launch` 的
+`executable` / `profileDir`（留空是自动探测与默认目录）。
+
+验收：直接调一次 `whalehunt_browse`（`probe`）——应该自己把 Edge 拉起来，并回「已自动拉起本地浏览器」；
+之后 `node scripts/doctor-env.mjs` 里「浏览器调试端口 9222」转绿。
 
 ## 8. 可选：腾讯文档白板
 
@@ -129,9 +141,12 @@ node scripts/p0/run.mjs            # 期望：4 通过 / 2 阻塞 / 2 待验
 - [ ] `node --test` 全绿
 - [ ] `node scripts/p0/run.mjs` 0 失败
 - [ ] `node scripts/doctor-env.mjs` 阻塞项全绿
-- [ ] 新会话工具面 18 个 `whalehunt_*`
+- [ ] 新会话工具面 19 个 `whalehunt_*`
 - [ ] `whalehunt_status` 能读出数据目录
 - [ ] 派一单 → 草稿区出现 `#N#v1` → 子会话日志有 `request/header`（`node scripts/inspect-session.mjs <id>`）
 - [ ] 有图时：`whalehunt_attach_image` → 派单 → 日志里 `图像块 ≥ 1`
+- [ ] 有图时：`whalehunt_board_images` → 打开题页，题面后面「题面图」块里是**真图**（不是只有 `附件:名` / URL）
+- [ ] 题面是**一行一段**（A 列 1..10），不是十段挤在一个单元格里
+- [ ] 大图没有被压成缩略图：题页里 900+px 的题图显示宽度应在 ~945px（不是 61px）
 
 踩过的坑都在 [troubleshooting.md](troubleshooting.md)，部署前先扫一眼能省两小时。

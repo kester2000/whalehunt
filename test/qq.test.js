@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 
 import { QQClient } from '../src/qq/client.js'
 import * as qqPlugin from '../src/qq/index.js'
-import { composeReply, extractAssistantText, formatGroupMessage } from '../src/qq/index.js'
+import { buildUserMessage, composeReply, extractAssistantText, formatGroupMessage, setupAgentBridge } from '../src/qq/index.js'
 import {
   GROUP_AT_MESSAGE_CREATE,
   GROUP_INTENTS,
@@ -237,4 +240,184 @@ test('客户端：发群消息带被动回复锚点，且复用同一个 token',
   // token 没到期不该再换一次
   assert.equal(calls.filter(call => call.url.includes('getAppAccessToken')).length, 1)
   client.stop()
+})
+
+/**
+ * 造一个只提供「主循环桥」要用的三个服务的假 ctx：
+ * sessionController（建/恢复会话）、workspaceRegistry（挂工作区）、sessionTitle（起名字）。
+ * @param {{created: any[], attached: string[], titles: any[], agent: any, conflicts?: number}} port 记录器。
+ * @returns {{get: (name: string) => any}} 假 ctx。
+ */
+function makeBridgeCtx({ created, attached, titles, agent, conflicts = 0 }) {
+  let conflictLeft = conflicts
+  return {
+    get(name) {
+      if (name === 'sessionController') {
+        return {
+          async create(request) {
+            created.push(request)
+            if (request.sessionId !== undefined && conflictLeft > 0) {
+              conflictLeft -= 1
+              const error = new Error('session belongs to another directory')
+              error.code = 'session/conflict'
+              throw error
+            }
+            return { sessionId: request.sessionId ?? 'session-qq', agentPreset: request.agentPreset }
+          },
+          async resolveAgent(sessionId) {
+            return { agent }
+          },
+        }
+      }
+      if (name === 'workspaceRegistry') {
+        return {
+          async resolveByPath(path) {
+            return path === 'D:/code/whalehunt' ? { async attachSession(id) { attached.push(id) } } : undefined
+          },
+        }
+      }
+      if (name === 'sessionTitle') {
+        return {
+          get: () => undefined,
+          rename: (session, title) => { titles.push(title) },
+        }
+      }
+      return undefined
+    },
+  }
+}
+
+/** 造一个能捕获 session/event 订阅、记录 followup 的假 agent。 */
+function makeBridgeAgent() {
+  const agent = {
+    session: { header: { id: 'session-qq' } },
+    followedUp: [],
+    followup(message) { agent.followedUp.push(message) },
+    ctx: { handlers: {}, on(name, handler) { agent.ctx.handlers[name] = handler } },
+  }
+  return agent
+}
+
+test('主循环消息：followup 必须收到完整 UserMessage（id / role / source 都齐）', () => {
+  const message = buildUserMessage([{ type: 'text', text: '这题怎么解' }])
+  assert.equal(message.role, 'user')
+  assert.equal(message.source.kind, 'user')
+  assert.match(message.id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+  assert.deepEqual(message.content, [{ type: 'text', text: '这题怎么解' }])
+  // 每条消息的 id 必须不同：收件箱拿 id 去重，撞了就会报 "already pending"。
+  assert.notEqual(buildUserMessage([]).id, buildUserMessage([]).id)
+})
+
+test('主循环桥：create + resolveAgent 建会话，挂进 Workspace，并把回合终稿发回群', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'whalehunt-qq-'))
+  try {
+    const created = []
+    const attached = []
+    const titles = []
+    const agent = makeBridgeAgent()
+    const ctx = makeBridgeCtx({ created, attached, titles, agent })
+    const bound = []
+    const registry = { bindSession: (sessionId, groupId) => bound.push([sessionId, groupId]), setCurrent() {} }
+    const sent = []
+    const runtime = {}
+    const bridge = await setupAgentBridge({
+      ctx,
+      config: { workspace: 'D:/code/whalehunt', agentPreset: 'whalehunt' },
+      tenant: { dir, groupId: 'C5040540' },
+      registry,
+      runtime,
+      flushStatus: async () => {},
+      send: async text => sent.push(text),
+    })
+
+    assert.ok(bridge?.agent, '桥必须起来')
+    assert.equal(bridge.sessionId, 'session-qq')
+    assert.deepEqual(created[0], { cwd: 'D:/code/whalehunt', agentPreset: 'whalehunt' }, '第一次不带 sessionId，参数是 cwd + agentPreset')
+    assert.deepEqual(attached, ['session-qq'], '会话要挂进 cwd 对应的 Workspace，否则本地侧栏看不到')
+    assert.equal(runtime.agentReady, true)
+    assert.equal(runtime.agentVisibleInGui, true)
+    assert.equal(runtime.agentVisibilityError, null)
+    assert.equal(runtime.agentSessionId, 'session-qq')
+    assert.deepEqual(bound, [['session-qq', 'C5040540']])
+    assert.match(titles[0], /^QQ · C5040540/, '侧栏里要能一眼认出这是哪个群')
+    const saved = JSON.parse(await readFile(join(dir, 'qq-session.json'), 'utf8'))
+    assert.equal(saved.sessionId, 'session-qq')
+
+    // 模拟一个回合：先出 assistant 文本，再 turn/end —— 最终文本要回群。
+    agent.ctx.handlers['session/event'](agent.session, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '收到，我先建档' }] } } })
+    agent.ctx.handlers['session/event'](agent.session, { type: 'turn/end', data: { reason: { kind: 'ok' } } })
+    assert.deepEqual(sent, ['收到，我先建档'])
+    assert.equal(runtime.lastAgentTurnAt !== null, true)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('主循环桥：重启后按 qq-session.json 续接旧会话（create 带 sessionId）', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'whalehunt-qq-'))
+  try {
+    await writeFile(join(dir, 'qq-session.json'), JSON.stringify({ sessionId: 'session-old' }), 'utf8')
+    const created = []
+    const attached = []
+    const agent = makeBridgeAgent()
+    const ctx = makeBridgeCtx({ created, attached, titles: [], agent })
+    const bridge = await setupAgentBridge({
+      ctx,
+      config: { workspace: 'D:/code/whalehunt' },
+      tenant: { dir, groupId: 'g-1' },
+      registry: { bindSession() {} },
+      runtime: {},
+      flushStatus: async () => {},
+      send: async () => {},
+    })
+    assert.equal(bridge.sessionId, 'session-old')
+    assert.equal(created[0].sessionId, 'session-old')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('主循环桥：旧会话目录对不上（session/conflict）时新建一个，不让桥一直起不来', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'whalehunt-qq-'))
+  try {
+    await writeFile(join(dir, 'qq-session.json'), JSON.stringify({ sessionId: 'session-moved' }), 'utf8')
+    const created = []
+    const agent = makeBridgeAgent()
+    const ctx = makeBridgeCtx({ created, attached: [], titles: [], agent, conflicts: 1 })
+    const bridge = await setupAgentBridge({
+      ctx,
+      config: { workspace: 'D:/code/whalehunt' },
+      tenant: { dir, groupId: 'g-1' },
+      registry: { bindSession() {} },
+      runtime: {},
+      flushStatus: async () => {},
+      send: async () => {},
+    })
+    assert.ok(bridge, '冲突后应当新建成功')
+    assert.equal(created.length, 2)
+    assert.equal(created[0].sessionId, 'session-moved')
+    assert.deepEqual(created[1], { cwd: 'D:/code/whalehunt', agentPreset: 'whalehunt' })
+    assert.equal(bridge.sessionId, 'session-qq')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('主循环桥：没有 sessionController 就明说降级，不假装主循环起来了', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'whalehunt-qq-'))
+  try {
+    const runtime = {}
+    const bridge = await setupAgentBridge({
+      ctx: { get: () => undefined },
+      tenant: { dir, groupId: 'g-1' },
+      registry: {},
+      runtime,
+      flushStatus: async () => {},
+      send: async () => {},
+    })
+    assert.equal(bridge, null)
+    assert.match(runtime.agentError, /没有 sessionController/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

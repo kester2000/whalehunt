@@ -24,8 +24,12 @@
 | §4.1 qq 插件 | `src/qq/protocol.js`（协议纯函数）+ `src/qq/client.js`（网关状态机）+ `src/qq/index.js`（插件接线） | 握手/心跳/重连/入站图片落盘已实现；缺凭据实测 |
 | §4.2 编排层四类状态 | `src/host/state.js` | `bindings/approvals/seen/budgets` |
 | §4.3 两角色 | `src/preset/persona.js`、`src/host/reasoner.js` | |
-| §4.4 工具面 | `src/tools/index.js`（14 个工具） | |
-| §4.4 / D13 浏览器 | `src/browser/cdp.js`、`src/browser/index.js`、工具 `whalehunt_browse` | 协议层有测试；接管需要调试端口 |
+| §4.4 工具面 | `src/tools/index.js`（19 个工具） | 新增 `whalehunt_board_images`：把题图真的插进表格（人看得见），`附件:名` 只留给派单 |
+| §4.5 指令层（D27/D30/D31） | `src/core/command.js`、`src/host/commands.js`、`src/qq/index.js` | 斜杠指令、闸门、长任务先回收到、待审提醒搭回执 |
+| §4.5 每群租户（D28） | `src/host/tenants.js`、`src/core/tenant-config.js` | `groups/<群id指纹>/`，每群一份 state/config |
+| §4.5 题名主键（D29） | `src/core/puzzle-key.js`、`src/core/puzzle-id.js`（`normalizePuzzleId` 两种形状并存） | `#题名` 是身份；表格页签直接用题名（`tabTitleOf`，≤31 字截断、同名 `-2`） |
+| §4.5 分区由人维护（D29） | `board.readIndex()` + 「题目总表」分区列 + `service.applyIndexRounds` | 三后端契约：文档后端明确返回空 |
+| §4.4 / D13 浏览器 | `src/browser/cdp.js`、`src/browser/index.js`、`src/browser/launch.js`、工具 `whalehunt_browse` | 协议层有测试；接管需要调试端口，默认配置会在端点不通时自动拉起本地 Edge |
 | §5.1 取题（浏览器那一步） | `whalehunt_browse` 的 `open`/`read` | 返回文字 + 交互元素 + iframe 告警 |
 | §5.1 开新题 | `whalehunt_new_puzzle` | 免审 |
 | §5.2 一轮推理 | `src/preset/persona.js`（判断表）、`whalehunt_dispatch` | |
@@ -45,9 +49,10 @@
 | §6.8 `AnswerEntry` | `src/core/ledger.js` | 只增不改 |
 | §6.9 `IdeaEntry` | `src/core/ideas.js` | |
 | §7.3 派单规则 | `src/core/budget.js` | 六条规则枚举化 |
-| §7.4 图片策略 | `src/host/reasoner.js` + `attachmentRegistry` | 落盘侧待做 |
+| §7.4 图片策略 | `src/host/reasoner.js`（`attachmentRegistry` / `imagePathRegistry`）、`src/browser/index.js`（落盘+登记）、`whalehunt_board_images` | 原图直发；白板上的图必须是真图（`tencent-sheet.insertPuzzleImages`，按像素定行高） |
 | §7.5 结构性约束 | `src/core/conclusion.js` | |
-| §8.1 题页模板 | `src/core/template.js` `renderPuzzlePage` | |
+| §8.1 题页模板 | `src/core/template.js` `renderPuzzlePage` | 表格后端的题页是另一套排布：顶部题名/链接/状态，题面一行一段，题面图紧跟题面（`sheetSections`/`writeParagraphRows`） |
+| §8.1 图片尺寸 | `src/core/image-size.js` | PNG/JPEG/GIF/WebP/BMP 文件头；表格图片按单元格等比缩放，行高=像素高度 |
 | §8.2 人的思路 vs 理解 | 题页两节 | |
 | §8.3 草稿区物理形态 | `src/board/index.js`（`createBoard`）+ `src/board/local.js` | 契约测试 `test/board-contract.test.js`；腾讯文档后端在 U1 之后实现 |
 | §8.4 写入分级 | `SECTION_POLICY` + `sectionPolicy` | 工具层强制 |

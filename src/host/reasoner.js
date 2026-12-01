@@ -48,6 +48,42 @@ export function attachmentRegistry() {
 }
 
 /**
+ * 附件名 → 本地文件路径。
+ *
+ * 派单只需要 `附件:` 引用（模型看的是 DSH 的 attachment，不是磁盘），但**把图放进白板**
+ * 要的是字节。两个登记表分开：一个是给推理用的图像块，一个是给白板排版用的文件，
+ * 混成一个会让"登记失败但文件还在"这种情况没法表达。
+ * @returns {Map<string, string>} 路径表。
+ */
+export function imagePathRegistry() {
+  return getSingleton('whalehunt:image-paths', () => new Map())
+}
+
+/**
+ * 记下一个附件名对应的本地文件。
+ * @param {string} name 附件名（派单里 `附件:<name>` 的那个 name）。
+ * @param {string} path 本地路径。
+ * @returns {void}
+ */
+export function rememberImagePath(name, path) {
+  const key = String(name ?? '').trim()
+  const value = String(path ?? '').trim()
+  if (key === '' || value === '') return
+  imagePathRegistry().set(key, value)
+}
+
+/**
+ * 按 `附件:名称` 或裸名称找本地文件。
+ * @param {string} ref `附件:名称` / 名称。
+ * @returns {string|null} 路径；没登记过时 null。
+ */
+export function resolveImagePath(ref) {
+  const name = String(ref ?? '').trim().replace(/^附件:/u, '')
+  if (name === '') return null
+  return imagePathRegistry().get(name) ?? null
+}
+
+/**
  * 组装派单的输入内容：文字契约 + 原图块。
  * @param {Record<string, any>} brief 已校验的 Brief。
  * @returns {Promise<{content: Array<Record<string, any>>, anomalies: string[]}>} 内容块与缺件说明。
@@ -147,6 +183,7 @@ export async function saveLocalImage(ctx, input) {
     : String(input.name)).replace(/[^0-9A-Za-z_-]/g, '')
   const ref = await saveImage.call(attachments, { data: new Uint8Array(bytes), mediaType, name })
   attachmentRegistry().set(name, ref)
+  rememberImagePath(name, path)
   return { name, ref: `附件:${name}`, bytes: bytes.length, mediaType }
 }
 

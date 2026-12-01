@@ -124,15 +124,15 @@ try {
   record('腾讯文档（U1）', 'fail', /** @type {Error} */ (error).message)
 }
 
-// 7. Chrome CDP 接管（D13/U2）
+// 7. 浏览器 CDP 接管（D13/U2，Chrome/Edge 都行）
 try {
   const { createBrowserPort } = await import('../../src/browser/index.js')
   const port = createBrowserPort({ dataDir: tmpdir() })
   const probe = await port.probe()
-  if (probe.ok) record('Chrome CDP（D13）', 'ok', `${probe.message}${probe.pages.slice(0, 3).map(page => `\n   · ${page.title} ${page.url}`).join('')}`)
-  else record('Chrome CDP（D13）', 'blocked', `${probe.message} 需要用 --remote-debugging-port=9222 重启 Chrome（会重开窗口），这样才复用到你的登录态`)
+  if (probe.ok) record('浏览器 CDP（D13）', 'ok', `${probe.message}${probe.pages.slice(0, 3).map(page => `\n   · ${page.title} ${page.url}`).join('')}`)
+  else record('浏览器 CDP（D13）', 'blocked', `${probe.message} 在 DSH 里调 whalehunt_browse 会按默认配置自动拉起本地 Edge；命令行兜底 node scripts/edge-cdp.mjs`)
 } catch (error) {
-  record('Chrome CDP（D13）', 'fail', /** @type {Error} */ (error).message)
+  record('浏览器 CDP（D13）', 'fail', /** @type {Error} */ (error).message)
 }
 
 // 8. 审批能否长时间挂起（U3）

@@ -33,6 +33,7 @@ import {
   registerSource,
   noteProduction,
   normalizeRound,
+  inferRoundFromLink,
   describeGuess,
   guessPuzzle,
   isDuplicate,
@@ -178,11 +179,13 @@ export class WhalehuntService {
   async registerPuzzle(input) {
     const puzzleId = normalizePuzzleId(input.puzzleId)
     const kind = input.kind === 'meta' ? 'meta' : 'puzzle'
-    const round = normalizeRound(input.round ?? '') ?? (kind === 'meta' ? null : null)
+    // 分区只认两种证据：人明确给的，或链接里能读出来的；都没有就留空，等人在总表里填（§4.5）。
+    const round = normalizeRound(input.round ?? '') ?? inferRoundFromLink(input.link ?? '')
     const page = await this.board.ensurePuzzlePage({
       puzzleId,
       title: input.title,
       kind,
+      round: round ?? '—',
       link: input.link,
       source: input.source,
       status: '起草',
@@ -205,6 +208,37 @@ export class WhalehuntService {
       }
     })
     return { puzzleId, kind, pageRef: page.ref, created: page.created, round }
+  }
+
+  /**
+   * 用「题目总表」里的分区回填绑定（§4.5 决策 22）。
+   *
+   * 人在表格里把题分到第几区，机器人下次干活时读一遍总表就能同步过来；
+   * 这是"分区由人维护"的落地方式——**只读总表、不改总表**。
+   * @param {Array<{puzzleId?: string, round?: string}>} rows 总表行。
+   * @returns {Promise<{changed: number}>} 改动了几条绑定。
+   */
+  async applyIndexRounds(rows) {
+    if (!Array.isArray(rows) || rows.length === 0) return { changed: 0 }
+    return this.store.transaction(draft => {
+      let changed = 0
+      for (const row of rows) {
+        const round = normalizeRound(typeof row?.round === 'string' ? row.round : '')
+        if (round === null) continue
+        let key
+        try {
+          key = normalizePuzzleId(row.puzzleId)
+        } catch {
+          continue
+        }
+        const binding = draft.bindings[key]
+        if (binding === undefined || binding.round === round) continue
+        binding.round = round
+        binding.updatedAt = new Date().toISOString()
+        changed += 1
+      }
+      return { changed }
+    })
   }
 
   /**
@@ -301,6 +335,38 @@ export class WhalehuntService {
       target.updatedAt = new Date().toISOString()
     })
     return { ref: written.ref, version: written.version, section: input.section }
+  }
+
+  /**
+   * 把题图放进题页（人打开白板能看见，不是一段 `附件:` 或 URL）。
+   *
+   * 这是"记录"而不是"结论"，所以走免审直写；写入失败不假装成功——返回里带 `failed`，
+   * 由工具层原样报给主循环。白板后端的图片能力不是每个都有显式检查：
+   * 没有 `insertPuzzleImages` 就直接说清楚，不去写一段没人看得见的文字。
+   * @param {{puzzleId: string, heading?: string, note?: string, images: Array<Record<string, any>>}} input 参数。
+   * @returns {Promise<Record<string, any>>} 结果。
+   */
+  async addPuzzleImages(input) {
+    const puzzleId = normalizePuzzleId(input.puzzleId)
+    const binding = this.state.bindings[puzzleId]
+    if (binding === undefined) throw new WhaleError(CODES.INVALID_DRAFT, `${puzzleId} 还没建档，先建档再放图。`)
+    if (typeof this.board?.insertPuzzleImages !== 'function') {
+      throw new WhaleError('BOARD_UNAVAILABLE', `${this.board?.constructor?.name ?? '这个白板后端'} 还不支持把图片放进白板；当前只有在线表格（tencent-sheet）能让人真正看见图。`)
+    }
+    const result = await this.board.insertPuzzleImages({
+      puzzleId,
+      ...(input.heading === undefined ? {} : { heading: input.heading }),
+      ...(input.note === undefined ? {} : { note: input.note }),
+      images: Array.isArray(input.images) ? input.images : [],
+    })
+    await this.store.transaction(draft => {
+      const target = draft.bindings[puzzleId]
+      if (target !== undefined && typeof result.version === 'string' && result.version !== '') {
+        target.pageVersion = result.version
+        target.updatedAt = new Date().toISOString()
+      }
+    })
+    return { puzzleId, ...result }
   }
 
   /**
@@ -960,15 +1026,35 @@ export class WhalehuntService {
   // ── 群消息入口（通道插件调这里） ─────────────────────────────
 
   /**
+   * 认领一条平台事件：没处理过就记下来，处理过就报告重复。
+   *
+   * 指令层与自由文本层都要先过这里：平台会重投事件，`/过` 被重投两次就会两次落账。
+   * @param {{eventId?: string, msgId?: string}} event 平台事件（只需要去重键）。
+   * @returns {Promise<{duplicate: boolean, key: string}>} 认领结果。
+   */
+  async claimEvent(event) {
+    const duplicate = isDuplicate(this.state.seen, event, { now: this.now() })
+    if (duplicate.seen) return { duplicate: true, key: duplicate.key }
+    await this.store.transaction(draft => {
+      draft.seen = pruneSeen(markSeen(draft.seen, event, { at: new Date(this.now()).toISOString() }), { now: this.now() })
+    })
+    return { duplicate: false, key: duplicate.key }
+  }
+
+  /**
    * 处理一条入站事件：去重 → 路由 → 若是审批答复就落账。
    * @param {Record<string, any>} event 归一化事件（§6.1）。
    * @returns {Promise<Record<string, any>>} 处理结果。
    */
   async handleInbound(event) {
     const state = this.state
-    const duplicate = isDuplicate(state.seen, event, { now: this.now() })
-    if (duplicate.seen) return { ignored: true, reason: '重复事件（平台重投）' }
-    const guess = guessPuzzle({ text: event.text, quotedPuzzleId: event.guess?.puzzleId ?? null })
+    const claimed = await this.claimEvent(event)
+    if (claimed.duplicate) return { ignored: true, reason: '重复事件（平台重投）' }
+    const guess = guessPuzzle({
+      text: event.text,
+      quotedPuzzleId: event.guess?.puzzleId ?? null,
+      knownKeys: Object.keys(state.bindings),
+    })
     const parsed = parseDecision(event.text)
     let approval = null
     if (parsed.decision !== null) {
@@ -986,9 +1072,6 @@ export class WhalehuntService {
         approval = { ambiguous: true, candidates: pending.map(record => record.approvalId), note: '同时有多条待审，请带上题号再回一次。' }
       }
     }
-    await this.store.transaction(draft => {
-      draft.seen = pruneSeen(markSeen(draft.seen, event, { at: new Date(this.now()).toISOString() }), { now: this.now() })
-    })
     return {
       ignored: false,
       guess,

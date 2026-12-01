@@ -3,10 +3,10 @@ import test from 'node:test'
 
 import { TOOLS, inject } from '../src/tools/index.js'
 
-test('工具面：每个工具名唯一，且 18 个都在', () => {
+test('工具面：每个工具名唯一，且 19 个都在', () => {
   const names = TOOLS.map(tool => tool.name)
   assert.equal(new Set(names).size, names.length, '工具名不能重复')
-  assert.equal(names.length, 18)
+  assert.equal(names.length, 19)
   for (const required of [
     'whalehunt_status',
     'whalehunt_new_puzzle',
@@ -21,6 +21,7 @@ test('工具面：每个工具名唯一，且 18 个都在', () => {
     'whalehunt_note_idea',
     'whalehunt_browse',
     'whalehunt_attach_image',
+    'whalehunt_board_images',
     'whalehunt_check_consistency',
     'whalehunt_close_puzzle',
     'whalehunt_review_skill',

@@ -5,6 +5,7 @@
  * @module @whalehunt/whalehunt/core/routing
  */
 import { normalizePuzzleId } from './puzzle-id.js'
+import { findTargetInText } from './command.js'
 
 /** 无标签时的依据枚举，`guess.basis` 只允许这几个值（§6.1）。 */
 export const GUESS_BASIS = Object.freeze(['text_tag', 'quote', 'llm_guess', 'correction', 'none'])
@@ -58,8 +59,8 @@ export function parseCorrection(text) {
 
 /**
  * 给一条消息一个"我认为这是哪道题"。
- * 顺序：纠正句式 > 引用消息的绑定 > 文本标签 > 模型猜（显式传入）。都不成立就交回 null。
- * @param {{text?: string, quotedPuzzleId?: string|null, llmGuess?: string|null}} input 消息与外部线索。
+ * 顺序：纠正句式 > 已知题名（最长匹配）> 文本标签 > 引用消息的绑定 > 模型猜（显式传入）。都不成立就交回 null。
+ * @param {{text?: string, quotedPuzzleId?: string|null, llmGuess?: string|null, knownKeys?: string[]}} input 消息与外部线索。
  * @returns {{puzzleId: string|null, confidence: number, basis: string, basisText: string}} 路由猜测。
  */
 export function guessPuzzle(input) {
@@ -71,6 +72,14 @@ export function guessPuzzle(input) {
       confidence: 1,
       basis: 'correction',
       basisText: `人明确纠正到 ${correction.puzzleId}`,
+    }
+  }
+  // 题名做主键之后，自由文本里出现已知题名就是最强的证据（比裸数字标签更可靠）。
+  const knownKeys = Array.isArray(input.knownKeys) ? input.knownKeys : []
+  if (knownKeys.length > 0) {
+    const named = findTargetInText(text, knownKeys)
+    if (named.target !== null) {
+      return { puzzleId: named.target, confidence: 1, basis: 'text_tag', basisText: `消息里提到了 ${named.matched}` }
     }
   }
   const tags = extractPuzzleTags(text)

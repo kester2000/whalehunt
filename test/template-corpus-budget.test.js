@@ -41,6 +41,7 @@ test('题页模板：渲染出的骨架自校验通过', () => {
   const page = renderPuzzlePage({ puzzleId: '#3', title: '找不同', link: 'https://example.com', status: '起草' })
   assert.equal(validateSkeleton(page).ok, true)
   assert.match(page, /## 结论候选/)
+  assert.match(page, /## 风味文本/, '题页要有 FT 的位置（风味文本）')
   assert.match(page, /类型：puzzle/)
 })
 
@@ -56,6 +57,7 @@ test('写入分级：人的思路只读，结论候选必审', () => {
   assert.deepEqual(sectionPolicy('结论候选'), { allowed: true, needsApproval: true, readonly: false })
   assert.deepEqual(sectionPolicy('人的思路'), { allowed: false, needsApproval: false, readonly: true })
   assert.deepEqual(sectionPolicy('草稿区'), { allowed: true, needsApproval: false, readonly: false })
+  assert.deepEqual(sectionPolicy('风味文本'), { allowed: true, needsApproval: false, readonly: false }, 'FT 是抄来的原文，免审')
   assert.throws(() => sectionPolicy('不存在的节'), WhaleError)
 })
 

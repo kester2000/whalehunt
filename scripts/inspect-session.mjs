@@ -165,6 +165,11 @@ const header = events.find(event => event.type === 'request/header')?.data ?? {}
 const context = events.find(event => event.type === 'request/context')?.data ?? {}
 const message = events.find(event => event.type === 'assistant/message')?.data ?? {}
 const usage = message.message?.usage ?? message.usage ?? {}
+// 应答来源：这是**模型返回时写进消息里的来源**，不是请求里写的路由。
+// 判断"这次到底谁回的"要看它；把请求路由当证据，等于自己证明自己。
+const source = message.message?.source ?? message.source ?? null
+const response = source?.replayState?.response ?? null
+const answeredBy = source === null ? null : `${source.provider ?? '?'}/${source.model ?? '?'}`
 const images = findImageBlocks(events)
 
 const summary = {
@@ -174,6 +179,9 @@ const summary = {
   delegationDepth: session.delegationDepth ?? null,
   provider: header.header?.config?.provider ?? header.provider ?? descriptor.agentProvider ?? null,
   model: header.header?.config?.model ?? header.model ?? descriptor.agentModel ?? null,
+  answeredBy,
+  api: response?.api ?? null,
+  responseId: response?.responseId ?? null,
   contextWindow: context.contextWindow ?? null,
   inputTokens: usage.inputTokens ?? usage.input ?? null,
   outputTokens: usage.outputTokens ?? usage.output ?? null,
@@ -188,7 +196,14 @@ if (asJson) {
   console.log(`会话      ${summary.sessionId}`)
   console.log(`日志      ${summary.path}`)
   console.log(`preset    ${summary.agentPreset}（delegationDepth=${summary.delegationDepth}）`)
-  console.log(`路由      ${summary.provider}/${summary.model}`)
+  console.log(`路由      ${summary.provider}/${summary.model}（请求）`)
+  console.log(`应答来源  ${summary.answeredBy ?? '未记录（本会话没有 assistant/message）'}`)
+  if (summary.answeredBy !== null) {
+    console.log(`API       ${summary.api ?? '未记录'}${summary.responseId ? `，响应 id ${summary.responseId}` : ''}`)
+    if (summary.provider !== null && summary.answeredBy !== `${summary.provider}/${summary.model}`) {
+      console.log('⚠️ 请求路由与应答来源不一致——中间可能被换过模型')
+    }
+  }
   console.log(`上下文窗  ${summary.contextWindow ?? '未记录'}`)
   console.log(`token     入 ${summary.inputTokens} / 出 ${summary.outputTokens}`)
   console.log(`事件      ${summary.events}`)

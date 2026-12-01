@@ -218,3 +218,161 @@ Markdown 把它当 setext 标题，于是成了 `## title: '#T0'`，再经"读�
 **确认**：重启后群里 @ 一次，机器人回一条；`scripts/p0/qq-token.mjs` 与 `qq-handshake.mjs` 仍应通过。
 
 **调试手段**：起一个独立监听进程（`QQClient` + `onDispatch` 打日志），不依赖 DSH 重启就能确认事件到底有没有到。
+
+## 19. 主循环"起来了"但本地 GUI 里看不到 QQ 会话
+
+**现象**：群里 @ 鲸寻，机器人回「主循环没起来（qq-runtime.json 里有 agentError）」；
+`%USERPROFILE%\.dsh\whalehunt\qq-runtime.json` 里 `agentReady: false`，
+`agentError: "没有 sessionController 服务：QQ 只做通道，不唤醒主循环"`；
+本地 GUI 侧栏里也从来不会出现"QQ 唤起的会话"。
+
+**根因（三处，2026-12-02 实测）**：
+
+1. **方法名不对**：`ctx.sessionController` 的公开接口是 `create(request)` + `resolveAgent(sessionId)`，
+   没有 `createSession()`（那是内部 `ApiSessionAgentController` 的方法）。
+   `typeof controller.createSession !== 'function'` 会让桥每次都在第一句就返回，消息只回一声「主循环没起来」。
+2. **会话不属于任何 Workspace**：DSH 侧栏按 Workspace 列会话。`create()` 只建会话，
+   DSH 自己的定时任务/聊天导入都会再调 `workspaceRegistry.resolveByPath(cwd)?.attachSession(sessionId)`
+   把它挂进侧栏。少了这一步，**主循环跑得再好，本地也看不到这条会话**。
+3. **followup 收的不是 `{content, source}`**：`Agent.followup(message)` 要完整 `UserMessage`
+   （`id` / `role` / `content` / `source`）。缺 `id` 时收件箱去重会撞在同一个 `undefined` 上。
+
+**处理**：`src/qq/index.js` 的 `setupAgentBridge` 改成
+`create() → resolveAgent() → attachSessionToWorkspace() → nameSession('QQ · <群指纹>')`；
+`wakeAgent` 用 `buildUserMessage()` 造完整消息。细节见 `docs/status.md` §5.21。
+
+**确认（重启后）**：
+
+1. 群里 @ 一次，`qq-runtime.json` 出现 `agentReady: true`、`agentVisibleInGui: true`、
+   `agentSessionId`、`lastWakeAt / lastAgentTurnAt`；
+2. 桌面 GUI 的 **whalehunt 工作区**侧栏出现 `QQ · <群指纹8位>` 会话，点进去能实时看到工具调用
+   （`follow` + live，不是回放）；`~/.dsh/storages/workspace.json` 里该会话 id 出现在
+   `D:\code\whalehunt` 工作区的 `sessionIds` 里；
+3. 回合结束群里收到最终文本；若 `agentVisibilityError` 非空，照它说的补 Workspace。
+
+## 20. `whalehunt_browse` 说「连不上 9222」，但本机明明装着 Edge
+
+**现象**：`probe` / `open` 回 `连不上 http://127.0.0.1:9222：fetch failed`（新版还可能带一句
+`自动拉起失败：…`）。
+
+**根因**：9222 只有浏览器**带 `--remote-debugging-port`、用专用 profile** 启动时才开；你平时双击打开的
+Edge 不是调试实例。旧版插件只接管、不代起，DSH 或机器一重启，端口就没人听了。
+
+**处理**：默认配置已经会自己拉起（仓库 `cordis.patch.yml` 的 `whalehunt-browser.launch`）：
+
+- 看到「已自动拉起本地浏览器」＝ 插件起了 Edge，登录态在 `%LOCALAPPDATA%\whalehunt\edge-profile`；
+- 「自动拉起失败：找不到本地浏览器」＝ 装 Edge/Chrome，或在 `launch.executable` 写绝对路径；
+- 「在 15000ms 内没通」＝ 端口被占，或同一个 profile 已经有一个窗口开着（专用 profile 只能一个进程）。
+
+**手工兜底**：`node scripts/edge-cdp.mjs`（`--clone` 搬登录态、`--stop` 只关调试实例）。
+
+**确认**：`whalehunt_browse` 的 `probe` 能列出页面；`node scripts/doctor-env.mjs` 的「浏览器调试端口 9222」转绿。
+
+**注意**：拉起是插件代码，**改完要重启 DSH** 才生效；重启前还是只能手工起。
+
+## 21. `open` 成功，但正文是「正在加载题目详情…」
+
+**现象**：`whalehunt_browse action=open` 不报错，返回的 `text` 只有百来字，正文是「正在加载题目详情…」
+「题目内容待更新」这类占位；等一会儿再 `read` 同一页，正文变成几百上千字的真题面。
+
+**根因**：题面站是 SPA，`document.readyState === 'complete'` 只说明壳子好了，题目是之后用 XHR 填的。
+（实测 heptadec：complete 时 99 字，几百毫秒后 929 字。）
+
+**处理**：`open` 现在等完 `load` 再等"正文长度连续两次采样不变"（默认 400ms × 2，上限 4s；超时照读不报错）。
+`src/browser/cdp.js: waitForTextStable`，`test/browser.test.js` 钉住"先占位后真题面"与"一直变也不无限等"。
+
+**确认**：对同一页 `open`，`text` 里不再出现「正在加载」；耗时约 1s（比原来多 0.4~0.8s）。
+
+**注意**：这是启发式。正文里有秒级跳动的计数器时可能等到 4s 上限才返回——只是慢，不会错。
+
+## 22. 人手工删/改了表格页签，机器人报「没有页签 xxx」
+
+**现象**：在腾讯表格里把某个题页签删掉或改名后，读它报
+`MCP sheet.get_cell_data 业务错误：没有页签 H7PeFp`；或者明明删了页签，建档时又冒出一个同名的。
+
+**根因**：`tencent-sheet.json` 里缓存了「页签名 → sheetId」。人手工动了页签后缓存过期，
+拿死 id 去读就会撞「没有页签」。
+
+**处理**：`TencentSheetBoard.reconcileTabs()`——每个进程第一次动页签前，用
+`sheet.get_sheet_info` 的线上列表校正缓存：删掉死条目、补上人手工加的页签、清掉失效的 `pages` 映射。
+对账失败不挡读写（按缓存来）。
+
+**确认**：删掉页签后再读，返回 `content: null`（"没这页"），不抛 MCP 错误；`tencent-sheet.json`
+里死 id 消失。
+
+**注意**：页签**改名**（人在表格里直接改）目前认不出来——注册表按名字找页。要改名就让机器人做
+（老 `#键` 页签第一次被访问时会自动改成题名），或者改完把 `tencent-sheet.json` 里对应项删掉。
+
+**页签被删掉重开（换 sheetId）**：运行中的进程启动时缓存了页签 id，`reconcileTabs` 每个进程只对一次账，
+所以**重启 DSH 前会一直撞旧 id**（报「没有页签」）。重启即可；人打开表不受影响。
+
+## 23. 调 `manage.delete_file` / `manage.move_file` 报 `insufficient_scope`
+
+**现象**：MCP 回 `insufficient_scope: tool manage.delete_file requires scope docs:manage,
+current authorization only grants [docs:read docs:write]`。
+
+**根因**：`scripts/tencent-oauth.mjs` 申请的 SCOPE 是 `docs:read docs:write`（白板读写够用，故意没给管理权限）。
+
+**处理**：删/移动文件在腾讯文档里手动做；确实要机器人代劳，就把 SCOPE 加上 `docs:manage` 重新授权
+（权限变大，自己权衡）。
+
+**注意**：验证时**别用"建个临时表格再删掉"的办法**——删不掉会留垃圾，只能人去回收站清。
+
+## 24. 题页里的图"放了"但人看不见：只有 `附件:名` 和 URL
+
+**现象**：题面抄完了，末尾写着 `附件:ccbc17-welcome-01 …` 和十条图片链接；人打开表格说
+「根本无法读其中的图片」。
+
+**根因**：两条叠在一起——
+1. `附件:名` 是**派单用的内部引用**（DSH attachment），URL 只是字符串，两者都不会在表格里变成图。
+2. 表格的插图接口默认按**单元格**等比缩放（contain）：实测 970×933 的题图落进默认单元格只有
+   **61×37**。所以就算把图插进去，不设行高/列宽也等于没放。
+
+**处理**：用 `whalehunt_board_images`（内部走 `TencentSheetBoard.insertPuzzleImages`）：
+先把内容列 B 撑到 1000px，再按图片像素高度设行高（`set_dimension_size` 的行高单位是**像素**，
+导出时按 0.75 折成 pt），然后一行一张 `sheet.insert_image`；A 列写「图 N」当编号，
+同名图去重。列宽的有效像素会因字符折算略小于 1000（实测 ~945），宽图会被压 ~2–3%。
+
+**确认**：`node scripts/...` 或直接读注册表 `tencent-sheet.json` 的 `images` 有名字与行号；
+导出 xlsx 后 `xl/drawings/drawingN.xml` 的 `oneCellAnchor` 数量与图片数一致、`xdr:ext` 尺寸
+不是 61×37；`xl/drawings/media/` 里有原始分辨率的图。
+
+**注意**：`tencent-docs`（智能文档）后端还没接图片，会明确报错；现在用 `tencent-sheet`。
+题图块默认紧跟题面；题面后来增删段落时，代码会用 `sheet.insert_dimension`/`delete_dimension`
+搬行（实测图片锚点会跟着下移/上移），并同步 `tencent-sheet-images.json` 里的行号——不要手工改行号。
+
+## 25. 子会话报 `PI_AI_ERROR`：「servers overloaded」还是本机问题？
+
+**现象**：`whalehunt_dispatch` 回「已派单」，但草稿只有一句「（子会话没有返回文本，也没有结构化结果）」；
+子会话日志里 `turn/end` 是：
+
+```json
+{"kind":"error","error":{"message":"Codex error: Our servers are currently overloaded. Please try again later.","code":"PI_AI_ERROR"}}
+```
+
+偶尔文案变成 `WebSocket error`（同一个 code）。
+
+**根因**：`openai-codex` 的 ChatGPT 订阅后端的高峰容量/传输问题。实测 2026-12-02 01:06–01:12
+同一窗口 7 次调用 4 成 3 败，失败都发生在**第一次请求**。区分办法：
+
+| 看到什么 | 说明 |
+|---|---|
+| `PI_AI_ERROR` + overloaded / WebSocket error | 上游，重试即可 |
+| `401` / 登录失效 | OAuth grant 过期或被踢，重新灌登录态 |
+| `no adapter registered for provider` / 路由不存在 | profile 的 provider 配置问题，不是凭据 |
+| `model_not_supported` | 模型名这个订阅用不了，换模型 |
+
+**处理**：
+
+1. **直接重派一单**（实测下一次就成功）。不要改 profile、不要重启、不要换模型。
+2. 要确认不是本机坏了：用 `subagent` 工具显式指定 `provider=deepseek-account / model=deepseek-flash`
+   跑同一条子会话路径，成功即说明派单机制正常。
+3. 看凭据到期：`.credentials.yaml` 的 `records["llm-pi-ai/openai-codex"].payload.expires`（epoch ms）。
+
+**确认**：`node scripts/inspect-session.mjs <子会话id>` 显示 `路由 openai-codex/gpt-6.2-astra`、
+`上下文窗 272000`、`turn/end completed`、token 非 0。
+
+**注意**：
+
+- 失败不花 output token，但**占一次派单预算**，且草稿会留一条"白跑"占位；自动重试还没做（见 status §5.26）。
+- 不要用「重装插件 / 重新 OAuth」来治 5xx——那会把一个等两分钟就能过去的问题变成一次停机。
