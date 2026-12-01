@@ -16,6 +16,7 @@ p0-reports/
 *.tmp-w
 *.tmp-write
 *.tmp-*
+.tmp/
 
 # 凭据：永远不进版本库（真实凭据在 $DSH_HOME/.credentials.yaml，不在仓库里）
 .credentials.yaml

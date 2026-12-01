@@ -64,8 +64,19 @@ board/ideas.md   随笔页
 channel.log      没有 QQ 通道时的出站消息记录（能看到它本来想说什么）
 ```
 
-## 三条铁律（写进代码，不是写进提示词）
+## 保密：密钥不进库
 
+规则写在 [docs/secrets.md](docs/secrets.md)。仓库里只出现「钥匙的名字」（`credentialRef: GLM_API_KEY`），
+真凭据在 `$DSH_HOME/.credentials.yaml` 或环境变量里。五道闸门：`.gitignore` 文件名黑名单、
+`pre-commit` 扫暂存区、`pre-push` 再扫、GitHub Actions 在服务端扫、`check-key-leak.mjs` 把真实 key 读进内存精确比对。
+
+新克隆要先让 git 认这个钩子目录：
+
+```bash
+git config core.hooksPath .githooks
+```
+
+## 三条铁律（写进代码，不是写进提示词）
 1. **没有推理来源，结论写不进去**（D23）：`whalehunt_submit_conclusion` 的 `subagentId` 必须指向一个真的产出过 `answer_candidate` 的子会话，否则工具直接拒绝。
 2. **图片只认原图**（D11）：`Brief.materials` 里的 image 必须写 `附件:名称`，写成文档引用会被拒绝——转述失真不会被任何人发现，所以只能从入口卡住。
 3. **回填与落账一次事务**（D24）：审批通过时主区与答案册在同一次 `transaction` 里落笔，状态写失败会把主区回滚。

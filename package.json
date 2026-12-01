@@ -25,7 +25,10 @@
   },
   "scripts": {
     "test": "node --test test/",
-    "p0": "node scripts/p0/run.mjs"
+    "p0": "node scripts/p0/run.mjs",
+    "check:secrets": "node scripts/check-secrets.mjs",
+    "check:secrets:history": "node scripts/check-secrets.mjs --all",
+    "check:key": "node scripts/check-key-leak.mjs"
   },
   "dsh": {
     "bundle": {

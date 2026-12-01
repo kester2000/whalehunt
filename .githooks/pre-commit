@@ -1,0 +1,4 @@
+#!/bin/sh
+# 提交前扫描暂存区：任何疑似密钥都不许进库（规范见 docs/secrets.md）。
+# 想绕过只能 `git commit --no-verify`——那是有意为之，别当默认。
+exec node "$(git rev-parse --show-toplevel)/scripts/check-secrets.mjs" --staged
