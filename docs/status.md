@@ -348,17 +348,22 @@ Cordis 在未声明 inject 时，**读 `ctx.attachments` 会抛错**，不是返
 
 - `ensurePuzzlePage` 建页签 + 骨架 + 总表行；`readPuzzleSection` 读占位；`writePuzzleSection` append 后读回；`renderLedger`/`renderIdeas` 各自建页签并落表；
 - 页面布局已核对：`#T0` 页签 A1:C3 是表头，B 列逐行为题面/人的思路/…/死路；`题目总表` 有 `#T0` 行；`随笔` 三行；
-- 三个后端（local / tencent-docs / tencent-sheet）**跑同一套契约测试**，`node --test` 120 项全绿。
+- 三个后端（local / tencent-docs / tencent-sheet）**跑同一套契约测试**，`node --test` **125 项全绿**。
 
 旧的 smartcanvas 文档白板已停用（腾讯侧状态显示已删除），`#T0` 的 8 个节与 3 条随笔已迁进表格。
 
 **踩到的坑**：`sheet.delete_sheet` 不能删最后一个页签（`code 12009, cannot delete last displayed sheet`）；所以 `ensurePuzzlePage` 遇到"页签在但骨架缺"时会**重建骨架**，而不是把坏页当真。
 
-**要生效还得再重启一次 DSH**（Host 启动时读 `board`）：重启后白板写入落到表格。
+**重启后实测（23:03 进程）**：
+
+- `whalehunt_write_section`（#T0 死路）→ 表格 `#T0` 页签「死路」行出现新内容，本地 `board/pT0.md` mtime 停在 22:18——**Host 的写确实走了表格**；
+- `whalehunt_note_idea` → 「随笔」页签追加第 4 行，本地 `board/ideas.md` mtime 停在 22:11；
+- 工具返回的 `ref` 是 `文档:#T0` / `文档:ledger` 这类**页名**（内部主键），不是表格标题——这是与其它后端一致的口径；
+- 新页签创建走的是同一个 `ensurePuzzlePage`（直连实测已验）；为了不给你留垃圾题，没在 Host 上建测试题，等第一道真题自然验。
 
 ## 6. 下一步建议顺序
 
-1. **重启让 Host 切到 `tencent-sheet`**：之后建档/写节/答案册/随笔都进表格；再建一道题看页签是否自动出现。
+1. **表格白板已生效**（23:03 重启后验证）。下一道真题直接用 `whalehunt_new_puzzle` 建档，`#T1` 页签会自动出现，`题目总表` 加一行。
 2. **等订阅后端恢复后重派 `#T0`**：请求层已验，只差模型回话；要立刻跑通可临时换 `deepseek-account/deepseek-flash`（再重启一次）。
 3. **QQ 凭据 + 真实握手**：填 `appId/appSecret` → 验 token → 群里 @ 一次，确认入站图片落盘并登记成 `附件:`。
 4. **浏览器**（U2）：带调试端口重启 Chrome，用 `whalehunt_browse` 抓一道真题。
