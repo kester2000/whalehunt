@@ -215,6 +215,41 @@ test('收尾：过程轨进「收尾」节，技巧进草稿区，状态转已�
   }
 })
 
+test('技巧审：批准才落盘成 skills/<name>.md，驳回必须带理由，重复判为幂等', async () => {
+  const { service, dir } = await makeService()
+  try {
+    await service.registerPuzzle({ puzzleId: '#4', title: '镜像' })
+    const skill = {
+      name: 'Mirror First',
+      description: '倒影题先镜像再看',
+      when: '题面出现左右对称的残字',
+      steps: ['镜像整页', '按笔画找字'],
+      samples: ['#4：镜像后得到 RED'],
+      boundaries: ['本身对称的字不适用'],
+    }
+    const closed = await service.closePuzzle({ puzzleId: '#4', summary: '先镜像', skills: [skill] })
+    const skillId = closed.skillDrafts[0].id
+
+    // 驳回没理由 → 直接拒
+    await assert.rejects(
+      () => service.reviewSkill({ skillId, decision: 'reject', decidedBy: 'human-1' }),
+      (error) => error instanceof WhaleError && error.code === 'INVALID_SKILL',
+    )
+
+    const approved = await service.reviewSkill({ skillId, decision: 'approve', decidedBy: 'human-1' })
+    assert.equal(approved.decision, 'approve')
+    const file = await readFile(join(dir, 'skills', 'mirror-first.md'), 'utf8')
+    assert.match(file, /^---\nname: mirror-first\n/)
+    assert.match(file, /## 已验证的样例/)
+
+    const again = await service.reviewSkill({ skillId, decision: 'reject', decidedBy: 'human-2', reason: '改主意了' })
+    assert.equal(again.changed, false, '判过的不能再改判（幂等）')
+    assert.equal(service.state.skills[skillId].status, '已批准')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('看板把卡壳与预算超限说出来', async () => {
   const { service, dir } = await makeService()
   try {

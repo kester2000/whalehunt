@@ -47,6 +47,8 @@ export function createEmptyState() {
     ideas: createIdeaBook(),
     /** 草稿本。 */
     drafts: createDraftBook(),
+    /** 技巧草稿（§6.7）：draftId → {…, status, decidedBy?}；批准后才落成 skills/<name>.md。 */
+    skills: {},
     /** 单调递增计数器，用于生成 approvalId 等。 */
     seq: 0,
   }
@@ -64,6 +66,7 @@ export function migrate(raw) {
   if (state.ledger === null || typeof state.ledger !== 'object') state.ledger = createLedger()
   if (state.ideas === null || typeof state.ideas !== 'object') state.ideas = createIdeaBook()
   if (state.drafts === null || typeof state.drafts !== 'object') state.drafts = createDraftBook()
+  if (state.skills === null || typeof state.skills !== 'object') state.skills = {}
   return state
 }
 

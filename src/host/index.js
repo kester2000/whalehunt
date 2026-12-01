@@ -39,6 +39,8 @@ export async function apply(ctx, config = {}) {
     reasoner: createDshReasoner(ctx, config),
     // 阈值与上限走配置（U6 要拿真实比赛的数据回来校准，硬编码就只能改代码）。
     policy: config.policy ?? {},
+    // 技巧库目录（§10 技巧轨）：正式环境指向仓库里的 skills/，让 skill-filesystem 能加载。
+    ...(config.skillsDir === undefined ? {} : { skillsDir: config.skillsDir }),
   }))
   const dispose = exposeOnContext(ctx, 'whalehunt', await service)
   ctx.logger?.info?.(`whalehunt: 状态目录 ${dir}`)

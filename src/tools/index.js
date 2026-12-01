@@ -611,6 +611,32 @@ const closePuzzleTool = defineTool({
   },
 })
 
+/** 技巧审工具（§10.2）：人回「过」之后把草稿落成 skills/<name>.md。 */
+const reviewSkillTool = defineTool({
+  name: 'whalehunt_review_skill',
+  description: '把收尾时草拟的技巧草稿落账：通过才写 skills/<name>.md，驳回必须带理由。人没说「过」之前不许调用 approve。',
+  parameters: {
+    skillId: { type: 'string', required: true, description: '技巧草稿 id，形如 #T1#v6（收尾工具会给）。' },
+    decision: { type: 'string', required: true, enum: ['approve', 'reject'], description: 'approve=过，reject=驳回（必须带 reason）。' },
+    decidedBy: { type: 'string', description: '判定人；人自己说的用 human:<openid> 也行。' },
+    reason: { type: 'string', description: '驳回理由（reject 必填）。' },
+  },
+  output: { schema: { type: 'string' }, render: (_args, value) => textBlock(value) },
+  async execute(args) {
+    const svc = await service()
+    const result = await svc.reviewSkill(args)
+    if (result.changed === false) return `没改动：${result.note}`
+    if (result.decision === 'reject') {
+      return lines([['已驳回', result.skillId], ['理由', result.reason], ['下一步', '理由已记下，下次收尾别再原样提同一条']])
+    }
+    return lines([
+      ['已批准', `${result.skillId}（${result.name}）`],
+      ['文件', result.file],
+      ['下一步', '重启或下一次会话后，这条 skill 会被 skill-filesystem 当作可选技巧加载'],
+    ])
+  },
+})
+
 /** 全部工具，供 apply 统一注册。 */
 export const TOOLS = Object.freeze([
   statusTool,
@@ -619,6 +645,7 @@ export const TOOLS = Object.freeze([
   writeSectionTool,
   writeDraftTool,
   closePuzzleTool,
+  reviewSkillTool,
   dispatchTool,
   submitConclusionTool,
   proposeConclusionTool,

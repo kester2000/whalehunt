@@ -28,6 +28,8 @@
         # 2026-12-01 实测：glm-5.4 走智谱 coding-plan 端点，收图正常（红方块 → 答"红色"）。
         reasonerProvider: glm
         reasonerModel: glm-5.4
+        # 技巧库目录（§10）：人审过的 skill 落到这里，才会被 preset 的 skill-filesystem 加载。
+        skillsDir: 'D:/code/whalehunt/skills'
     - id: whalehunt-doctor
       name: '@whalehunt/whalehunt/doctor'
       config:

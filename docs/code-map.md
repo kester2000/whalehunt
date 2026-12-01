@@ -31,6 +31,7 @@
 | §5.2 一轮推理 | `src/preset/persona.js`（判断表）、`whalehunt_dispatch` | |
 | §5.3 审核与回填 | `whalehunt_propose_conclusion` + `whalehunt_answer_approval` | 两处落笔 |
 | §5.4 一题收尾 | `whalehunt_close_puzzle` + `src/core/skill.js` | 过程轨进「收尾」节，技巧进草稿区；skill 文件待人审 |
+| §10 经验沉淀 | `src/core/skill.js`（草稿）+ `whalehunt_close_puzzle` / `whalehunt_review_skill`（审后落盘） | 同名不覆盖；随笔「已升skill」联动未做 |
 | §6.7 `SkillDraft` | `src/core/skill.js` | 三条门槛强制，`renderSkillFile` 已写，落盘待人审 |
 | §5.5 meta 从答案册起手 | `whalehunt_dispatch`（`metaRound`） | 答案集由工具取，不许手抄 |
 | §5.6 随笔 | `whalehunt_note_idea`、`service.prepareIdeas` | |

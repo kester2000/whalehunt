@@ -6,7 +6,7 @@
  * （board / channel / reasoner），所以它可以在 node:test 里全量跑。
  * @module @whalehunt/whalehunt/host/service
  */
-import { appendFile, mkdir } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import {
@@ -50,6 +50,7 @@ import {
   createSkillDraft,
   renderCloseSection,
   renderSkillDraftBlock,
+  renderSkillFile,
   MAX_SKILLS_PER_CLOSE,
   invariant,
   WhaleError,
@@ -132,6 +133,8 @@ export class WhalehuntService {
     this.policy = { ...SERVICE_DEFAULTS, ...(input.policy ?? {}) }
     this.now = input.now ?? (() => Date.now())
     this.dataDir = input.store.dir
+    // 技巧库目录（§10 技巧轨）。默认放数据目录下；正式环境指向仓库里的 skills/。
+    this.skillsDir = input.skillsDir ?? join(input.store.dir, 'skills')
   }
 
   /**
@@ -656,7 +659,18 @@ export class WhalehuntService {
         content: renderSkillDraftBlock(skill, { puzzleId }),
       }))
     }
+    const skillRecords = draftBlocks.map((block, index) => ({
+      ...skills[index],
+      id: block.id,
+      puzzleId,
+      status: '草稿',
+      decidedBy: null,
+      decidedAt: null,
+      reason: '',
+      file: null,
+    }))
     await this.store.transaction(draft => {
+      for (const record of skillRecords) draft.skills[record.id] = record
       const target = draft.bindings[puzzleId]
       target.status = '已解'
       target.pageVersion = written.version
@@ -675,6 +689,58 @@ export class WhalehuntService {
       skillDrafts: draftBlocks.map((block, index) => ({ id: block.id, version: block.version, name: skills[index].name })),
       toolProposal: input.toolProposal ?? null,
     }
+  }
+
+  /**
+   * 技巧审（§10.2 的"人审过才落盘"）。
+   *
+   * 通过：**先写文件、再改状态**——文件写失败就当作没批，不留下"状态说批准了、磁盘上没有"的谎话。
+   * 驳回：必须有理由，理由留在状态里，下次收尾能看到为什么被退。
+   * @param {{skillId: string, decision: 'approve'|'reject', decidedBy?: string, reason?: string}} input 判定。
+   * @returns {Promise<Record<string, any>>} 结果。
+   */
+  async reviewSkill(input) {
+    const skillId = String(input.skillId ?? '')
+    const record = this.state.skills[skillId]
+    if (record === undefined) {
+      throw new WhaleError(CODES.INVALID_SKILL, `找不到技巧草稿 ${skillId}：先收尾（whalehunt_close_puzzle），它会给出草稿 id。`)
+    }
+    const decision = input.decision === 'approve' || input.decision === 'reject' ? input.decision : null
+    if (decision === null) throw new WhaleError(CODES.INVALID_SKILL, 'decision 只能是 approve（过）或 reject（驳回）。')
+    if (record.status !== '草稿') {
+      return { skillId, changed: false, status: record.status, note: `这条已经判过了（${record.status}），这次什么也没做（幂等）。` }
+    }
+    const decidedBy = String(input.decidedBy ?? 'human')
+    const at = new Date(this.now()).toISOString()
+    if (decision === 'reject') {
+      const reason = String(input.reason ?? '').trim()
+      invariant(reason !== '', CODES.INVALID_SKILL, '驳回必须带理由——没写理由，下次收尾还会把同一条原样提上来。')
+      await this.store.transaction(draft => {
+        draft.skills[skillId] = { ...draft.skills[skillId], status: '已驳回', decidedBy, decidedAt: at, reason }
+      })
+      return { skillId, changed: true, decision: 'reject', reason }
+    }
+    const file = join(this.skillsDir, `${record.name}.md`)
+    // 同名技巧不覆盖：已经有人审过一版的东西，不能被后来的同名草稿静默顶掉。
+    let exists = false
+    try {
+      await readFile(file, 'utf8')
+      exists = true
+    } catch {
+      exists = false
+    }
+    invariant(
+      !exists,
+      CODES.INVALID_SKILL,
+      `skills/${record.name}.md 已经存在：同名技巧不覆盖。要么换名字，要么先人工决定要不要改那一份。`,
+    )
+    await mkdir(this.skillsDir, { recursive: true })
+    await writeFile(file, renderSkillFile(record), 'utf8')
+    await this.store.transaction(draft => {
+      draft.skills[skillId] = { ...draft.skills[skillId], status: '已批准', decidedBy, decidedAt: at, file }
+    })
+    await this.channel.send(`技巧 \`${record.name}\` 已批准，写入 ${file}。`, { kind: 'skill' })
+    return { skillId, changed: true, decision: 'approve', name: record.name, file }
   }
 
   /**

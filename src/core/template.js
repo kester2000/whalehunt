@@ -188,7 +188,11 @@ export function setSection(markdown, section, content, options = {}) {
   const end = rest.findIndex(line => /^##\s+/.test(line))
   const tail = end === -1 ? [] : rest.slice(end)
   const existing = (end === -1 ? rest : rest.slice(0, end)).join('\n').trim()
-  const nextBody = options.mode === 'append' && existing !== ''
+  const hint = emptySectionHint(section).trim()
+  // 占位提示不是内容：第一节真内容进来时应把它换掉，而不是把提示留在页面上。
+  // 表格类占位（以 | 开头）例外——它是表头，得留着。
+  const onlyPlaceholder = existing === hint && !hint.startsWith('|')
+  const nextBody = options.mode === 'append' && existing !== '' && !onlyPlaceholder
     ? `${existing}\n\n${content.trim()}`
     : content.trim()
   const spacer = tail.length === 0 ? [] : ['']
