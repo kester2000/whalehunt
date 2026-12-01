@@ -16,7 +16,7 @@
 | 浏览器取题（CDP 直连已登录 Chrome） | ✅ 适配层已实现（协议层有测试）；接管需要你带调试端口重启 Chrome（U2） |
 | 语料层 | 🟡 契约与注册表就绪，0 个库（U7 未解） |
 | QQ 通道 | 🟡 节流器与归一化就绪；WebSocket 握手待验（P0） |
-| 推理子会话（GLM-5.4，coding plan） | ✅ 路由已注册、凭据已配、`input: ["text","image"]`（见 `doctor.json`）；还差派一次真单验证图像块 |
+| 推理子会话（GLM-5.4，coding plan） | ✅ 已实测：子会话日志 2 个 `image` 块（sha256 与文件一致）、`contextWindow 131072` |
 | 子会话可选模型（授权表） | ✅ 已配 `glm-5.4` / `deepseek-flash` / `deepseek-v4-pro`，只对重启后新建的会话生效 |
 | 自检行（doctor） | ✅ 每次启动把已注册路由/凭据写成 `~/.dsh/whalehunt/doctor.json` |
 | 腾讯文档后端 | 🔴 **阻塞**：连接器 `disconnected`（U1） |

@@ -182,11 +182,23 @@ Cordis 在未声明 inject 时，**读 `ctx.attachments` 会抛错**，不是返
 **下一步（重启后一趟做完）**：attach_image → dispatch 带 `附件:no-time` → `node scripts/inspect-session.mjs <子会话id>`
 应显示「图像块 1 ✅」，且 `上下文窗 131072`。
 
+**结果（2026-12-01 20:10）：D11 通过。** 子会话 `6e49512f` 的日志里有两个 `image` 块
+（`sha256:8ead186…`、640×360、10729 字节，与 `sample/no-time.png` 一致），
+`request/context.contextWindow = 131072` 也生效了；子会话还描述出了 **我没告诉它** 的细节
+（浅灰底、NO 下一条细红线、左下角「sample image for D11 test」），说明进去的是原图而不是转述。
+顺带纠正：图上其实是两个英文单词 + 一条红线，「三个字」不是图上元素数。
+
+另一个值得记的教训：**「重启」不等于进程真的重启**——20:09 那次新实例抢不到单实例锁就自己退了，
+旧进程还占着端口，于是改了 `inject` 也照样报旧错。排查手段：`Get-NetTCPConnection -LocalPort <GUI端口>`
+看持有者 PID 的启动时间。
+
 ## 6. 下一步建议顺序
 
-1. **重启 DSH 后验 D11**：新开「鲸寻」会话，确认工具面出现 `whalehunt_attach_image`（应为 15 个），用 `sample/no-time.png` 登记原图 → 派单带 `附件:no-time.png` → 到子会话日志确认 `image` 块。这是唯一没被验证的核心链路。
-2. **QQ 凭据 + 握手**：凭据一到，先验 token 再写 WebSocket，同时把图片落盘接到 `attachmentRegistry`。
-3. **浏览器**（U2）：带调试端口重启 Chrome，第 7 项探针转绿后用 `whalehunt_browse` 抓一道真题。
-4. **腾讯文档后端**（U1）：连接器登录后写 `TencentDocsBoard`，`LocalBoard` 留着当离线调试后端。
-5. **查那次状态丢失**：`#T1#v2` 与派单记录消失的根因（单文档 + 多实例/重载的丢失更新），再决定要不要给 `StateStore` 加写前比对。
-6. **meta 链路**：`answers_for_round` → 答案集注入 → meta 派单，还没跑过一次真单。
+1. **P2 剩余验收**：meta 缺题场景（故意留 2 题未解，它要先报「还差 2 题」）、随笔筛选（生/废/通用 → Brief 只带前两条）、「该派没派」负向（阈值调 0 应被拒）。D11 已于 12-01 通过。
+2. **收尾沉淀 + skill 提案流**：§5.4、§6.7、§10.2–10.3 目前只有「收尾」节和随笔的 `已升skill` 状态。
+3. **一致性校验暴露成工具**：R18，`checkConsistency` 在 core 里但没接工具面。
+4. **QQ 凭据 + 握手**：凭据一到，先验 token 再写 WebSocket，同时把图片落盘接到 `attachmentRegistry`。
+5. **浏览器**（U2）：带调试端口重启 Chrome，第 7 项探针转绿后用 `whalehunt_browse` 抓一道真题。
+6. **腾讯文档后端**（U1）：连接器登录后写 `TencentDocsBoard`，`LocalBoard` 留着当离线调试后端。
+7. **查那次状态丢失**：`#T1#v2` 与派单记录消失的根因（单文档 + 多实例/重载的丢失更新）。
+8. **语料层（P3）**：先出数据源清单（U7）。
