@@ -14,11 +14,15 @@ import { defineTool, textBlock } from './dsl.js'
 export const name = 'whalehunt-tools'
 
 /**
- * 依赖声明：`tools` 用来注册工具面；`subagents` 是派单要用的子会话端口。
+ * 依赖声明：`tools` 用来注册工具面；`subagents` 是派单要用的子会话端口；
+ * `attachments` 是 `whalehunt_attach_image` 把原图变成图像块的服务（D11）。
+ *
  * 这个插件挂在 preset 里，和 `tool-subagent-control` 同一个会话作用域，
  * 所以 `ctx.subagents` 在这里可解析（Host 行在 loader 根上下文，拿不到，见 `src/host/index.js`）。
+ * `attachments` 同理：不声明 inject 时，Cordis 会直接抛
+ * 「cannot get property "attachments" without inject」——第一次重启后就是这么失败的。
  */
-export const inject = ['tools', 'subagents']
+export const inject = ['tools', 'subagents', 'attachments']
 
 /**
  * 本插件被 apply 时的上下文。派单工具把 `execute` 包一层，把它传给 Host 服务，

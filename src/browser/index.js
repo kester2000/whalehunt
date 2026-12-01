@@ -39,7 +39,14 @@ async function persistScreenshot(options, shot, name) {
   const path = join(dir, `${sha.slice(0, 12)}.png`)
   await writeFile(path, bytes)
   let attachmentRef = null
-  const saveImage = options.ctx?.attachments?.saveImage
+  let saveImage = null
+  // Cordis 在未声明 inject 时，读 `ctx.attachments` 会**抛错**而不是返回 undefined，
+  // 所以这里必须包一层 try：读不到就降级成"截图落盘、没登记原图"，而不是让整次截图失败。
+  try {
+    saveImage = options.ctx?.attachments?.saveImage
+  } catch {
+    saveImage = null
+  }
   if (typeof saveImage === 'function') {
     try {
       attachmentRef = await saveImage.call(options.ctx.attachments, {

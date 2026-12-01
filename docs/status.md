@@ -153,6 +153,35 @@
 
 另记一笔旧账：验证前发现较早一次派单的 `#T1#v2` 与派单记录曾从 `state.json` 消失（题页还留着），像丢过一次更新；本轮派单记账正常，根因未查明。
 
+### 5.7 重启后验 D11：卡在 `inject`（2026-12-01 19:36）
+
+重启后工具面确实变成 15 个（`whalehunt_attach_image` 出现了），但调用直接失败：
+
+```
+Error: cannot get property "attachments" without inject
+```
+
+原因是 `src/tools/index.js` 的 `export const inject = ['tools', 'subagents']` 少了 `attachments`：
+Cordis 在未声明 inject 时，**读 `ctx.attachments` 会抛错**，不是返回 undefined。已修为
+`['tools', 'subagents', 'attachments']`，并加 `test/tools-surface.test.js` 把「15 个工具齐全 + inject 含 attachments」钉住。
+
+同一次排查还发现两件事：
+
+1. **`inject` 改动无法热生效**——模块级声明在进程启动时固定，必须重启 DSH。已把 README 里
+   「link 安装、改文件即生效」改成「必须重启」。
+2. **浏览器截图有同一个坑**：`src/browser/index.js` 读 `options.ctx?.attachments?.saveImage`，
+   Cordis 抛错时可选链也拦不住。已包一层 try 降级（截图落盘、不登记原图），待 CDP 接通后复核。
+
+同时补了两件工具：
+
+- `scripts/inspect-session.mjs`：直接判定子会话**有没有收到图像块**（D11 的验收手段）。
+  注意会话日志是**多帧 zstd**，`zstdDecompressSync` 只解第一帧（踩过：94KB 只解出 1 个事件），脚本按帧切分。
+- 用它在历史子会话上复核到 `request/context.contextWindow = 1000000`——profile 里缺
+  `contextWindow`，已补 `131072`。这条要重启后才会生效。
+
+**下一步（重启后一趟做完）**：attach_image → dispatch 带 `附件:no-time` → `node scripts/inspect-session.mjs <子会话id>`
+应显示「图像块 1 ✅」，且 `上下文窗 131072`。
+
 ## 6. 下一步建议顺序
 
 1. **重启 DSH 后验 D11**：新开「鲸寻」会话，确认工具面出现 `whalehunt_attach_image`（应为 15 个），用 `sample/no-time.png` 登记原图 → 派单带 `附件:no-time.png` → 到子会话日志确认 `image` 块。这是唯一没被验证的核心链路。

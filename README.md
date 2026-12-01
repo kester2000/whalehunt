@@ -46,7 +46,9 @@ node --test          # 67 项领域 + 编排 + CDP 协议测试
 node scripts/p0/run.mjs   # P0 探针，打印当前能验到哪一步
 ```
 
-装进 DSH（已经装过；改代码后重新启用即可，因为本包是 link 安装，改文件即生效）：
+装进 DSH（已经装过）。**改代码后必须重启 DSH**：本包是 link 安装，但插件在进程启动时加载，
+`inject` 这类模块级声明改完不会热生效（2026-12-01 实测：改完文件后旧进程里仍是旧工具面）。
+只是改数据目录里的文件（state / board）才不需要重启。
 
 ```bash
 # 由 DSH 的 plugin_manager 执行 install_bundle，target 指向本目录
